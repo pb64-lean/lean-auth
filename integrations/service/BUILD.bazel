@@ -1,0 +1,7 @@
+load("@rules_lean//lean:defs.bzl", "lean_binary", "lean_library", "lean_test")
+package(default_visibility = ["//visibility:public"])
+lean_library(name = "http", srcs = ["AuthLean/Http.lean"], deps = ["@auth_lean//:auth_lean", "@http_lean//:http_lean"])
+lean_library(name = "transport", srcs = ["AuthLean/HttpTransport.lean"], deps = [":http", "@http_lean//:transport"])
+lean_library(name = "grpc", srcs = ["AuthLean/Grpc.lean"], deps = ["@auth_lean//:auth_lean", "@rules_lean_grpc//:grpc_lean"])
+lean_test(name = "service_test", srcs = ["Test.lean"], deps = [":http", ":grpc", "@auth_lean//lean:test_fixtures"], size = "small")
+lean_binary(name = "network_test", srcs = ["Network.lean"], deps = [":transport", "@auth_lean//lean:test_fixtures"], testonly = True)
