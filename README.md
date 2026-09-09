@@ -1,0 +1,88 @@
+# auth-lean
+
+Bounded JWT/JWS verification and service identity adapters for Lean. The policy,
+strict parser, signature verifier and coalesced JWKS cache are independent of
+HTTP/gRPC. Bazel uses immutable existing TLS13/HACL* and build-rule archives.
+
+```lean
+import AuthLean
+
+def authenticate (publicJwks credential : String) (now : Nat) := do
+  let keys ← AuthLean.parseJwks publicJwks
+  AuthLean.verify {
+    issuer := "https://issuer.example"
+    audience := "orders"
+    algorithms := #[.ed25519]
+  } keys now credential
+```
+
+## Supported profile
+
+Compact signed JWTs using RS256 (RSA 2048–4096), ES256 (P-256) and fully-specified
+Ed25519. Legacy `EdDSA` requires both an explicitly bound JWK and policy opt-in.
+HACL* verifies ECDSA/Ed25519; existing TLS13 RSA verification enforces canonical
+PKCS#1 v1.5 SHA-256 padding. Original compact signing bytes are preserved.
+
+Every policy fixes issuer, audience, algorithms and token purpose (`at+jwt` by
+default). `iss`, nonempty `sub`, `aud`, integral `iat` and `exp` are mandatory;
+`nbf` is enforced when present. Lifetime and clock skew are bounded. Applications
+map verified issuer+subject to their own principal explicitly. No `UInt64`
+coercion, session issuance, OAuth flow, JWE, HMAC, refresh token, introspection or
+authorization policy engine is implied.
+
+The strict profile rejects duplicate JSON keys (including escaped aliases),
+noncanonical base64url, excessive nesting/numbers, unknown protected headers,
+`crit`, `b64`, embedded keys and token-controlled `jku`/`x5u` endpoints. Only
+`alg`, `kid`, `typ` are accepted as protected headers. JWKs must be public-only,
+have unique nonempty IDs, compatible key type/curve/algorithm and optional
+`use=sig`/`key_ops=[verify]`. A malformed or unusable JWK rejects the entire set;
+mixed encryption/signature sets must be filtered by a trusted issuer publisher.
+
+Bounds: token 32KiB, protected header 4KiB, claims 16KiB, JWKS 64KiB/32 keys,
+JSON depth 16, 128 object members, 1024 array elements, 64-character numbers,
+exponents at most 1000, subject 1024 bytes, key ID 128 bytes. Numeric dates are
+bounded through year 9999. Error values retain neither tokens nor peer text.
+
+## Cached provider
+
+`Provider.create policy fixedEndpointFetcher cache wallClock monotonicClock`
+owns a mutex-protected cache. The first caller owns one refresh; concurrent
+callers await that same retained promise. Defaults: 300s freshness, 30s minimum
+refresh interval, 5s failure backoff, 60s bounded negative caching (128 entries).
+Unknown IDs cannot cause unbounded fetch storms. Successful refresh replaces
+the whole set, including removals; failures never extend expired keys. Valid
+cached keys remain available during an unrelated refresh. Token dates use wall
+time; cache expiry/backoff use monotonic time. No lock is held over I/O or user
+callbacks. `close` fences admission and joins the in-flight fetch owner.
+
+Custom fetchers are trusted, fixed-endpoint capabilities and must enforce
+bounded calls. The [optional service module](integrations/service/README.md)
+supplies an actual managed HTTPS client (certificate/hostname verification,
+redirects disabled, 64KiB body and finite timeout), HTTP handler principal
+capture and gRPC END_HEADERS authorization before request DATA processing.
+
+## Build and test
+
+```sh
+bazel build //... --jobs=4
+bazel test //... --jobs=4
+bazel mod graph --lockfile_mode=error
+lake build auth_parser_test
+.lake/build/bin/auth_parser_test
+bash integrations/service/test.sh
+```
+
+Bazel is authoritative for native crypto. Lake supports the standalone pure
+parser only. Tests cover actual RSA/OpenSSL, HACL* ES256/Ed25519, adversarial
+parsing/claims, concurrent refresh, rotation, backoff and deterministic clocks.
+Optional tests exercise HTTP/gRPC principal mapping and a real TLS JWKS server.
+Optional integrations currently require the sibling source workspace; no
+unpublished archive pin or remote repository is invented.
+
+Design references: [JWT best practices (RFC 8725)](https://www.rfc-editor.org/rfc/rfc8725.html),
+[JWS (RFC 7515)](https://www.rfc-editor.org/rfc/rfc7515.html),
+[JWK (RFC 7517)](https://www.rfc-editor.org/rfc/rfc7517.html),
+[fully-specified algorithms (RFC 9864)](https://www.rfc-editor.org/rfc/rfc9864.html).
+This implementation is not an independent security audit or a certification;
+deployment still requires trusted issuers, protected signing keys, correct
+principal mapping, transport access controls and application authorization.

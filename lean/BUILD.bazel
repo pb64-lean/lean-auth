@@ -1,0 +1,7 @@
+load("@rules_lean//lean:defs.bzl", "lean_library", "lean_test")
+package(default_visibility = ["//visibility:public"])
+lean_library(name = "auth_lean", srcs = ["AuthLean.lean"], strip_module_prefix = "lean", deps = ["//lean/AuthLean:core", "//lean/AuthLean:verify", "//lean/AuthLean:provider"])
+lean_test(name = "parser_test", srcs = ["Test/Parser.lean"], strip_module_prefix = "lean", deps = ["//lean/AuthLean:core"], size = "small")
+lean_library(name = "test_fixtures", srcs = ["Test/Fixtures.lean"], strip_module_prefix = "lean", deps = [":auth_lean"], testonly = True)
+lean_test(name = "verify_test", srcs = ["Test/Verify.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")
+lean_test(name = "provider_test", srcs = ["Test/Provider.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")

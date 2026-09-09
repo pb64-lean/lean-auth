@@ -1,0 +1,10 @@
+/bazel-*
+.lake/
+.bazelbsp/
+.bazelrc.user
+.bazelrc.local
+.DS_Store
+__pycache__/
+*.pyc
+/result
+/result-*

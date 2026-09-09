@@ -1,0 +1,15 @@
+load("@rules_lean//lean:defs.bzl", "lean_library")
+package(default_visibility = ["//visibility:public"])
+lean_library(name = "core", srcs = ["Core.lean"], strip_module_prefix = "lean")
+lean_library(
+    name = "provider",
+    srcs = ["Provider.lean"],
+    strip_module_prefix = "lean",
+    deps = [":verify"],
+)
+lean_library(
+    name = "verify",
+    srcs = ["Verify.lean"],
+    strip_module_prefix = "lean",
+    deps = [":core", "@tls13_lean//TLS13:tls13", "@tls13_lean//HaclStar:haclstar"],
+)
