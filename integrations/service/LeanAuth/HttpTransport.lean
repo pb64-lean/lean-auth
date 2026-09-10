@@ -1,7 +1,7 @@
-import AuthLean.Http
+import LeanAuth.Http
 import HttpLean.Transport
 
-namespace AuthLean.HttpTransport
+namespace LeanAuth.HttpTransport
 
 structure Config where
   policy : Policy
@@ -39,4 +39,4 @@ def create (config : Config) : IO ManagedProvider := do
     client.close
     throw (IO.userError "authentication initialization failed")
 
-end AuthLean.HttpTransport
+end LeanAuth.HttpTransport

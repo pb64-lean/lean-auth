@@ -1,6 +1,6 @@
 import Test.Fixtures
 
-open AuthLean Test.Fixtures Lean
+open LeanAuth Test.Fixtures Lean
 
 private def rejected (result : Except Error α) (expected : Error) : Bool :=
   match result with | .error error => error == expected | .ok _ => false
@@ -59,4 +59,4 @@ def main : IO Unit := do
   check ((verify policy rsaKeys 1000 rsaCredential).isOk) "independent OpenSSL RS256 fixture"
   check (!(parseJwks (json [("keys", .arr #[replace rsaKey "n" (.str "AQ")])]).compress).isOk) "small RSA modulus rejected"
   check (!(parseJwks (json [("keys", .arr #[replace rsaKey "e" (.str "Ag")])]).compress).isOk) "invalid RSA exponent rejected"
-  IO.println "AuthLean signature and policy tests passed"
+  IO.println "LeanAuth signature and policy tests passed"

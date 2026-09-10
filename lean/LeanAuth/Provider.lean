@@ -1,8 +1,8 @@
-import AuthLean.Verify
+import LeanAuth.Verify
 import Std.Sync.Mutex
 import Std.Time
 
-namespace AuthLean
+namespace LeanAuth
 
 structure CacheConfig where
   ttlSeconds : Nat := 300
@@ -157,4 +157,4 @@ def Provider.close (provider : Provider) : IO Unit := do
     return state.refreshing
   if let some signal := signal then let _ ← IO.wait signal.result?; pure ()
 
-end AuthLean
+end LeanAuth

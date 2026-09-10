@@ -1,7 +1,7 @@
-import AuthLean.HttpTransport
+import LeanAuth.HttpTransport
 import Test.Fixtures
 
-open AuthLean Test.Fixtures Std Std.Async
+open LeanAuth Test.Fixtures Std Std.Async
 
 private def run (rootPath certPath keyPath : String) : IO Unit := do
   let root ← IO.FS.readFile rootPath
@@ -25,17 +25,17 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
     ContextAsync.run <| HttpLean.Transport.serveTlsConnection socket {
       serverRandom := entropy.extract 0 32, x25519Private := entropy.extract 32 64
       certificateChain := certificates, signingKey := key.extract 16 48 } application
-  let managed ← AuthLean.HttpTransport.create {
+  let managed ← LeanAuth.HttpTransport.create {
     policy, jwksUrl := s!"https://localhost:{port}/jwks", trustAnchorsPEM := some root }
   try
-    let now ← AuthLean.unixSeconds
+    let now ← LeanAuth.unixSeconds
     let token := sign (claims now (now + 300))
     check ((← managed.provider.authenticate token).isOk) "real HTTPS JWKS verification"
     check ((← managed.provider.authenticate token).isOk) "cached second verification"
     check ((← requests.atomically get) == 1) "one network request"
   finally managed.close
   (Async.ofAsyncTask server).block
-  IO.println "AuthLean managed HTTPS JWKS loopback passed"
+  IO.println "LeanAuth managed HTTPS JWKS loopback passed"
 
 def main (arguments : List String) : IO Unit :=
   match arguments with

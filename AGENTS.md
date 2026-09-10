@@ -1,4 +1,4 @@
-# auth-lean
+# lean-auth
 
 Public Apache-2.0 Lean authentication components. Keep policy and parsers
 independent of HTTP or gRPC, and use reviewed existing crypto primitives.

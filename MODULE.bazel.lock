@@ -322,7 +322,7 @@
     "@@rules_lean+//lean:extensions.bzl%lean": {
       "general": {
         "bzlTransitiveDigest": "sNAKOvirNsXUwCR12JmUfmNEK6pQLBjbMBBgEL4Kl+w=",
-        "usagesDigest": "kxSPSG1pZQ4Rp7vKuXqdp8RHkwnSWVr6z8+dIgbFRO4=",
+        "usagesDigest": "4Ou4fK6cZcroAascmtV0Ie7OtEv6uOJ3zJRR6GL+LpI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},

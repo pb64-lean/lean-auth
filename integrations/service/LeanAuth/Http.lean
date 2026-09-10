@@ -1,7 +1,7 @@
-import AuthLean
+import LeanAuth
 import HttpLean
 
-namespace AuthLean.Http
+namespace LeanAuth.Http
 
 /-- A fixed HTTPS URL configured by the application, never discovered from a JWT.
 Custom clients must enforce bounded I/O and disable redirects; `HttpTransport`
@@ -42,4 +42,4 @@ def handler (provider : Provider) (mapper : PrincipalMapper α)
   | .error response => return response
   | .ok principal => next principal incoming
 
-end AuthLean.Http
+end LeanAuth.Http

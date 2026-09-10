@@ -1,7 +1,7 @@
 import Lean.Data.Json.Parser
 import Std.Data.HashSet
 
-namespace AuthLean
+namespace LeanAuth
 
 /-- Deliberately redacted: no error retains tokens, key material, or peer text. -/
 inductive Error where
@@ -232,4 +232,4 @@ theorem parseToken_signingInput {text : String} {token : Token}
         exact ⟨protectedPart, payloadPart, signaturePart, parts, rfl⟩
     · contradiction
 
-end AuthLean
+end LeanAuth

@@ -1,6 +1,6 @@
 import Test.Fixtures
 
-open AuthLean Test.Fixtures
+open LeanAuth Test.Fixtures
 
 def main : IO Unit := do
   let wall ← Std.Mutex.new (1000 : Nat)
@@ -58,4 +58,4 @@ def main : IO Unit := do
   let throwing ← Provider.create policy (throw (IO.userError "secret upstream response")) {} (pure 1000) (pure 0)
   check (!(← throwing.authenticate sign).isOk) "fetch exception redacted"
   throwing.close
-  IO.println "AuthLean JWKS concurrency and rotation tests passed"
+  IO.println "LeanAuth JWKS concurrency and rotation tests passed"

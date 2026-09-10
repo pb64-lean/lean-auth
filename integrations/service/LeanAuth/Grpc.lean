@@ -1,7 +1,7 @@
-import AuthLean
+import LeanAuth
 import Grpc.Server
 
-namespace AuthLean.Grpc
+namespace LeanAuth.Grpc
 
 /-- Native END_HEADERS authorizer. Mapping and handler selection are trusted,
 application-injected and preserve the RPC's statically indexed shape. -/
@@ -19,4 +19,4 @@ def authorizer (provider : Provider) (mapper : Identity → IO (Option α))
       let some handler := select entry principal | return .reject (.error .permissionDenied "forbidden")
       return .accept handler
 
-end AuthLean.Grpc
+end LeanAuth.Grpc

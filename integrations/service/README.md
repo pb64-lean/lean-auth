@@ -1,10 +1,10 @@
 # Optional service integration
 
 This separately rooted Bazel module uses portable sibling source overrides.
-Core auth-lean has no dependency on unpublished HTTP code. Run from the suite:
+Core lean-auth has no dependency on unpublished HTTP code. Run from the suite:
 
 ```sh
-bash auth-lean/integrations/service/test.sh
+bash lean-auth/integrations/service/test.sh
 ```
 
 The runner prints exact checkout roots, HEADs and dirty status, overrides every
@@ -14,13 +14,13 @@ fixtures. This source profile is not a published immutable dependency graph.
 
 Targets/imports:
 
-- `:http`, `AuthLean.Http`: `fetcher` for borrowed bounded, no-redirect clients;
+- `:http`, `LeanAuth.Http`: `fetcher` for borrowed bounded, no-redirect clients;
   `handler provider mapper (principal → handler)` authenticates before body use.
-- `:transport`, `AuthLean.HttpTransport`: `create` returns an owned provider and
+- `:transport`, `LeanAuth.HttpTransport`: `create` returns an owned provider and
   `close`; fixed HTTPS JWKS URL, 5s default/30s maximum deadline, 64KiB response,
   verified trust roots and no redirects. Close the managed handle, not only its
   provider, to retire the connection pool.
-- `:grpc`, `AuthLean.Grpc`: `authorizer provider mapper select` installs with
+- `:grpc`, `LeanAuth.Grpc`: `authorizer provider mapper select` installs with
   `registry.withRequestHeaderAuthorizer`. `select entry principal` returns the
   exact shape-indexed handler that captures the principal. Rejection happens
   at END_HEADERS before DATA. Unknown/missing tokens receive UNAUTHENTICATED;

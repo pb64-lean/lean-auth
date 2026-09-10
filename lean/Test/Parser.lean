@@ -1,6 +1,6 @@
-import AuthLean.Core
+import LeanAuth.Core
 
-open AuthLean
+open LeanAuth
 
 private def check (ok : Bool) (detail : String) : IO Unit :=
   unless ok do throw (IO.userError detail)
@@ -21,4 +21,4 @@ def main : IO Unit := do
   check (parsed.signingInput == (headerPart ++ "." ++ payload).toUTF8) "original signing input retained"
   let badHeader := Base64Url.encode "{\"alg\":\"none\",\"kid\":\"key\"}".toUTF8
   check (!(parseToken (badHeader ++ "." ++ payload ++ ".AQ")).isOk) "none accepted"
-  IO.println "AuthLean strict parser tests passed"
+  IO.println "LeanAuth strict parser tests passed"

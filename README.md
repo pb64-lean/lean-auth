@@ -1,15 +1,15 @@
-# auth-lean
+# lean-auth
 
 Bounded JWT/JWS verification and service identity adapters for Lean. The policy,
 strict parser, signature verifier and coalesced JWKS cache are independent of
 HTTP/gRPC. Bazel uses immutable existing TLS13/HACL* and build-rule archives.
 
 ```lean
-import AuthLean
+import LeanAuth
 
 def authenticate (publicJwks credential : String) (now : Nat) := do
-  let keys ← AuthLean.parseJwks publicJwks
-  AuthLean.verify {
+  let keys ← LeanAuth.parseJwks publicJwks
+  LeanAuth.verify {
     issuer := "https://issuer.example"
     audience := "orders"
     algorithms := #[.ed25519]

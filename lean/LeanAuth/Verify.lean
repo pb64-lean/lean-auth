@@ -1,8 +1,8 @@
-import AuthLean.Core
+import LeanAuth.Core
 import HaclStar.Signature
 import TLS13.X509.RSA
 
-namespace AuthLean
+namespace LeanAuth
 
 private theorem bind_success {α β : Type} {computation : Except Error α}
     {next : α → Except Error β} {result : β} :
@@ -306,4 +306,4 @@ def bearer (headers : Array (String × String)) : Except Error String := do
   if scheme.toLower != "bearer" || credential.isEmpty || credential.utf8ByteSize > 32768 then throw .unauthorized
   return credential
 
-end AuthLean
+end LeanAuth

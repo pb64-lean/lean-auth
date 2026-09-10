@@ -1,8 +1,8 @@
-import AuthLean.Http
-import AuthLean.Grpc
+import LeanAuth.Http
+import LeanAuth.Grpc
 import Test.Fixtures
 
-open AuthLean Test.Fixtures
+open LeanAuth Test.Fixtures
 
 def main : IO Unit := do
   let requests ← Std.Mutex.new (#[] : Array HttpLean.Request)
@@ -43,7 +43,7 @@ def main : IO Unit := do
     name := { service := "orders.Service", method := "Get" }
     shape := .unary
     handler := fun _ => pure { data := "unprotected".toUTF8 } }
-  let authorizer := AuthLean.Grpc.authorizer provider mapper fun entry principal =>
+  let authorizer := LeanAuth.Grpc.authorizer provider mapper fun entry principal =>
     match entry.shape with
     | .unary => some (fun _ => pure { data := principal.toUTF8 })
     | _ => none
@@ -56,7 +56,7 @@ def main : IO Unit := do
   let .ok (.reject status) ← (authorizer entry (metadata ++ metadata)).run
     | throw (IO.userError "gRPC duplicate authorization accepted")
   check (status.code == .unauthenticated && status.message == some "unauthorized") "gRPC redacted auth status"
-  let denying := AuthLean.Grpc.authorizer provider (fun _ => pure (none : Option String)) (fun entry _ => some entry.handler)
+  let denying := LeanAuth.Grpc.authorizer provider (fun _ => pure (none : Option String)) (fun entry _ => some entry.handler)
   let .ok (.reject status) ← (denying entry metadata).run | throw (IO.userError "gRPC mapping denial")
   check (status.code == .permissionDenied) "gRPC mapping policy denied"
   response.atomically (set (HttpLean.Response.mk 302 #[("location", "https://attacker/")] ByteArray.empty))
@@ -64,4 +64,4 @@ def main : IO Unit := do
   response.atomically (set (HttpLean.Response.mk 200 #[] ⟨Array.replicate 65537 65⟩))
   check (!(← fetch).isOk) "JWKS response size bound"
   provider.close
-  IO.println "AuthLean HTTP and gRPC integration tests passed"
+  IO.println "LeanAuth HTTP and gRPC integration tests passed"

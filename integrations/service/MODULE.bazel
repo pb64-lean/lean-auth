@@ -1,7 +1,7 @@
 """Optional exact-source workspace integration, pending immutable publication."""
-module(name = "auth_lean_service_integration", version = "0.1.0")
-bazel_dep(name = "auth-lean", version = "0.1.0", repo_name = "auth_lean")
-local_path_override(module_name = "auth-lean", path = "../..")
+module(name = "lean_auth_service_integration", version = "0.1.0")
+bazel_dep(name = "lean-auth", version = "0.1.0", repo_name = "lean_auth")
+local_path_override(module_name = "lean-auth", path = "../..")
 bazel_dep(name = "http-lean", version = "0.1.0", repo_name = "http_lean")
 local_path_override(module_name = "http-lean", path = "../../../http-lean")
 bazel_dep(name = "rules_lean", version = "0.1.0")

@@ -1,11 +1,11 @@
-import AuthLean
+import LeanAuth
 import HaclStar.Hex
 import HaclStar.P256
 import Lean.Data.Json.Printer
 import Lean.Data.Json.FromToJson
 
 namespace Test.Fixtures
-open AuthLean Lean
+open LeanAuth Lean
 
 def check (ok : Bool) (detail : String) : IO Unit :=
   unless ok do throw (IO.userError detail)
