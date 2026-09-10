@@ -43,6 +43,18 @@ JSON depth 16, 128 object members, 1024 array elements, 64-character numbers,
 exponents at most 1000, subject 1024 bytes, key ID 128 bytes. Numeric dates are
 bounded through year 9999. Error values retain neither tokens nor peer text.
 
+## Verified contract
+
+`verify_success` proves that successful authentication satisfies issuer,
+audience, purpose, subject bounds and numeric-date policy, including optional
+`nbf`. It identifies exactly one matching key, an allowed and matching algorithm,
+and signature-checker acceptance of the original encoded `header.payload` bytes.
+The returned claims are the parsed token's claims. `parseToken_signingInput`
+establishes byte preservation. These proofs treat parsing and cryptographic
+checkers as computational boundaries; cryptographic security and parser
+correctness require separate assurance. `//lean:verification_assurance` checks
+the theorem types, axiom closure and compiled-module inventories.
+
 ## Cached provider
 
 `Provider.create policy fixedEndpointFetcher cache wallClock monotonicClock`

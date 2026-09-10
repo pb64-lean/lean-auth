@@ -4,6 +4,26 @@ import TLS13.X509.RSA
 
 namespace AuthLean
 
+private theorem bind_success {α β : Type} {computation : Except Error α}
+    {next : α → Except Error β} {result : β} :
+    (computation >>= next) = .ok result ↔
+      ∃ value, computation = .ok value ∧ next value = .ok result := by
+  cases computation <;> simp [bind, Except.bind]
+
+private def require (condition : Bool) (error : Error) : Except Error Unit :=
+  if condition then .ok () else .error error
+
+private theorem require_success {condition : Bool} {error : Error} {result : Unit} :
+    require condition error = .ok result ↔ condition = true := by
+  cases result
+  cases condition <;> simp [require]
+
+private theorem require_bind_success {α : Type} {condition : Bool} {error : Error}
+    {next : Unit → Except Error α} {result : α} :
+    (require condition error >>= next) = .ok result ↔
+      condition = true ∧ next () = .ok result := by
+  cases condition <;> simp [require, bind, Except.bind]
+
 structure VerificationKey where
   private mk ::
   keyId : String
@@ -97,56 +117,185 @@ structure Identity where
 
 private def date (claims : Lean.Json) (name : String) : Except Error Nat := do
   let value ← (claims.getObjVal? name >>= Lean.Json.getNat?) |>.mapError (fun _ => Error.invalidClaims)
-  if value > 253402300799 then throw .invalidClaims
+  require (value ≤ 253402300799) .invalidClaims
   return value
 
-private def validateClaims (policy : Policy) (now : Nat) (claims : Lean.Json) : Except Error Identity := do
-  let issuer ← stringField claims "iss"
-  unless issuer == policy.issuer do throw .issuerMismatch
-  let subject ← stringField claims "sub"
-  if subject.isEmpty || subject.utf8ByteSize > 1024 then throw .invalidClaims
+/-- A bounded integral JWT numeric date in the original claims document. -/
+def NumericDate (claims : Lean.Json) (name : String) (value : Nat) : Prop :=
+  (claims.getObjVal? name >>= Lean.Json.getNat?) = .ok value ∧ value ≤ 253402300799
+
+private theorem date_success {claims : Lean.Json} {name : String} {value : Nat}
+    (success : date claims name = .ok value) : NumericDate claims name value := by
+  unfold date at success
+  rcases bind_success.mp success with ⟨result, parsed, success⟩
+  have source : (claims.getObjVal? name >>= Lean.Json.getNat?) = .ok result := by
+    cases h : claims.getObjVal? name >>= Lean.Json.getNat? with
+    | error error => simp [h, Except.mapError] at parsed
+    | ok result => simpa only [h, Except.mapError, Except.ok.injEq] using parsed
+  have result := require_bind_success.mp success
+  simp only [pure, Except.pure, Except.ok.injEq, decide_eq_true_eq] at result
+  exact result.2 ▸ ⟨source, result.1⟩
+
+/-- The claim constraints required of an authenticated identity. -/
+structure Identity.Satisfies (identity : Identity) (policy : Policy) (now : Nat) : Prop where
+  issuer : identity.issuer = policy.issuer
+  issuerClaim : stringField identity.claims "iss" = .ok identity.issuer
+  subjectClaim : stringField identity.claims "sub" = .ok identity.subject
+  subjectNonempty : identity.subject.isEmpty = false
+  subjectBound : identity.subject.utf8ByteSize ≤ 1024
+  audience : policy.audience ∈ identity.audience
+  audienceNonempty : identity.audience.isEmpty = false
+  audienceBound : identity.audience.size ≤ 32
+  audienceEntries : identity.audience.any String.isEmpty = false
+  issuedAt : NumericDate identity.claims "iat" identity.issuedAt
+  expiresAt : NumericDate identity.claims "exp" identity.expiresAt
+  positiveLifetime : identity.issuedAt < identity.expiresAt
+  boundedLifetime : identity.expiresAt - identity.issuedAt ≤ policy.maximumLifetimeSeconds
+  unexpired : now < identity.expiresAt + policy.clockSkewSeconds
+  issued : identity.issuedAt ≤ now + policy.clockSkewSeconds
+  notBefore : (identity.claims.getObjVal? "nbf").isOk = true →
+    ∃ value, NumericDate identity.claims "nbf" value ∧
+      value < identity.expiresAt ∧ value ≤ now + policy.clockSkewSeconds
+
+private def audienceClaim (claims : Lean.Json) : Except Error (Array String) := do
   let aud ← claims.getObjVal? "aud" |>.mapError (fun _ => Error.invalidClaims)
-  let audience ← match aud with
+  match aud with
     | .str value => pure #[value]
     | .arr values => values.mapM (fun val => val.getStr? |>.mapError (fun _ => Error.invalidClaims))
     | _ => throw .invalidClaims
-  if audience.isEmpty || audience.size > 32 || audience.any String.isEmpty then throw .invalidClaims
-  unless audience.contains policy.audience do throw .audienceMismatch
-  let issuedAt ← date claims "iat"
-  let expiresAt ← date claims "exp"
-  if expiresAt ≤ issuedAt || expiresAt - issuedAt > policy.maximumLifetimeSeconds then throw .invalidClaims
-  if now ≥ expiresAt + policy.clockSkewSeconds then throw .expired
-  if issuedAt > now + policy.clockSkewSeconds then throw .notYetValid
+
+private def validateNotBefore (policy : Policy) (now expiresAt : Nat) (claims : Lean.Json) :
+    Except Error Unit := do
   if (claims.getObjVal? "nbf").isOk then
     let notBefore ← date claims "nbf"
-    if notBefore ≥ expiresAt then throw .invalidClaims
-    if notBefore > now + policy.clockSkewSeconds then throw .notYetValid
+    require (notBefore < expiresAt) .invalidClaims
+    require (notBefore ≤ now + policy.clockSkewSeconds) .notYetValid
+
+private theorem validateNotBefore_success {policy : Policy} {now expiresAt : Nat} {claims : Lean.Json}
+    (success : validateNotBefore policy now expiresAt claims = .ok ())
+    (present : (claims.getObjVal? "nbf").isOk = true) :
+    ∃ value, NumericDate claims "nbf" value ∧ value < expiresAt ∧
+      value ≤ now + policy.clockSkewSeconds := by
+  simp only [validateNotBefore, present, ↓reduceIte] at success
+  rcases bind_success.mp success with ⟨value, parsed, success⟩
+  have next := require_bind_success.mp success
+  refine ⟨value, date_success parsed, of_decide_eq_true next.1, ?_⟩
+  simpa [require] using next.2
+
+private def validateClaims (policy : Policy) (now : Nat) (claims : Lean.Json) : Except Error Identity := do
+  let issuer ← stringField claims "iss"
+  require (issuer == policy.issuer) .issuerMismatch
+  let subject ← stringField claims "sub"
+  require (!(subject.isEmpty || subject.utf8ByteSize > 1024)) .invalidClaims
+  let audience ← audienceClaim claims
+  require (!(audience.isEmpty || audience.size > 32 || audience.any String.isEmpty)) .invalidClaims
+  require (audience.contains policy.audience) .audienceMismatch
+  let issuedAt ← date claims "iat"
+  let expiresAt ← date claims "exp"
+  require (!(expiresAt ≤ issuedAt || expiresAt - issuedAt > policy.maximumLifetimeSeconds)) .invalidClaims
+  require (now < expiresAt + policy.clockSkewSeconds) .expired
+  require (issuedAt ≤ now + policy.clockSkewSeconds) .notYetValid
+  validateNotBefore policy now expiresAt claims
   return { issuer, subject, audience, issuedAt, expiresAt, claims }
 
-private def verifySignature (key : VerificationKey) (token : Token) : Bool :=
-  if key.algorithm != token.header.algorithm then false else
+private theorem validateClaims_success {policy : Policy} {now : Nat} {claims : Lean.Json}
+    {identity : Identity} (success : validateClaims policy now claims = .ok identity) :
+    identity.claims = claims ∧ identity.Satisfies policy now := by
+  unfold validateClaims at success
+  simp only [bind_success, require_success, exists_const, pure, Except.pure, Except.ok.injEq] at success
+  rcases success with ⟨issuer, issuerRead, issuerMatches, subject, subjectRead, subjectValid,
+    audience, audienceRead, audienceValid, audienceMatches, issuedAt, issuedRead,
+    expiresAt, expiresRead, lifetime, unexpired, issued, completion, notBefore, result⟩
+  subst identity
+  cases completion
+  simp only [Bool.not_eq_true', Bool.or_eq_false_iff, decide_eq_false_iff_not,
+    decide_eq_true_eq, beq_iff_eq, Array.contains_iff_mem, Nat.not_lt, Nat.not_le]
+    at issuerMatches subjectValid audienceValid audienceMatches lifetime unexpired issued
+  exact ⟨rfl, ⟨issuerMatches, issuerRead, subjectRead, subjectValid.1, subjectValid.2,
+    audienceMatches, audienceValid.1.1, audienceValid.1.2, audienceValid.2,
+    date_success issuedRead, date_success expiresRead, lifetime.1, lifetime.2,
+    unexpired, issued, validateNotBefore_success notBefore⟩⟩
+
+/-- Check a JWS signature using this key's bound algorithm and the supplied signing bytes. -/
+def VerificationKey.acceptsSignature (key : VerificationKey) (algorithm : Algorithm)
+    (signingInput signature : ByteArray) : Bool :=
+  if key.algorithm != algorithm then false else
   match key.algorithm, key.material with
-  | .rs256, .rsa publicKey => TLS13.X509.RSA.verify publicKey .pkcs1v15Sha256 token.signingInput token.signature
+  | .rs256, .rsa publicKey => TLS13.X509.RSA.verify publicKey .pkcs1v15Sha256 signingInput signature
   | .es256, .p256 point =>
-      token.signature.size == 64 && HaclStar.Signature.ecdsaP256Sha256 point token.signingInput
-        (token.signature.extract 0 32) (token.signature.extract 32 64)
+      signature.size == 64 && HaclStar.Signature.ecdsaP256Sha256 point signingInput
+        (signature.extract 0 32) (signature.extract 32 64)
   | .ed25519, .ed25519 publicKey | .legacyEdDsa, .ed25519 publicKey =>
-      token.signature.size == 64 && HaclStar.Signature.ed25519 publicKey token.signingInput token.signature
+      signature.size == 64 && HaclStar.Signature.ed25519 publicKey signingInput signature
   | _, _ => false
+
+/-- Signature acceptance requires the algorithm bound to the key. -/
+theorem VerificationKey.acceptsSignature_algorithm {key : VerificationKey} {algorithm : Algorithm}
+    {signingInput signature : ByteArray}
+    (accepted : key.acceptsSignature algorithm signingInput signature = true) :
+    key.algorithm = algorithm := by
+  unfold acceptsSignature at accepted
+  split at accepted
+  · contradiction
+  · simpa using ‹¬ (key.algorithm != algorithm) = true›
 
 private def verifyParsed (policy : Policy) (keys : Array VerificationKey) (now : Nat) (token : Token) : Except Error Identity := do
   policy.validate
-  if now > 253402300799 then throw .invalidClaims
-  unless policy.algorithms.contains token.header.algorithm do throw .unsupportedAlgorithm
-  unless token.header.tokenType == some policy.tokenType do throw .invalidHeader
+  require (now ≤ 253402300799) .invalidClaims
+  require (policy.algorithms.contains token.header.algorithm) .unsupportedAlgorithm
+  require (token.header.tokenType == some policy.tokenType) .invalidHeader
   let candidates := keys.filter (fun key => key.keyId == token.header.keyId)
-  if candidates.size != 1 then throw .invalidKey
+  require (candidates.size == 1) .invalidKey
   let some key := candidates[0]? | throw .invalidKey
-  unless verifySignature key token do throw .invalidSignature
+  require (key.acceptsSignature token.header.algorithm token.signingInput token.signature) .invalidSignature
   validateClaims policy now token.claims
+
+/-- Policy, claims, and key-selection evidence for a parsed authenticated token. -/
+structure VerificationEvidence (policy : Policy) (keys : Array VerificationKey) (now : Nat)
+    (token : Token) (identity : Identity) : Prop where
+  policyValid : policy.validate = .ok ()
+  clockBound : now ≤ 253402300799
+  algorithmAllowed : token.header.algorithm ∈ policy.algorithms
+  tokenPurpose : token.header.tokenType = some policy.tokenType
+  signingKey : ∃ key,
+    keys.filter (fun candidate => candidate.keyId == token.header.keyId) = #[key] ∧
+    key.algorithm = token.header.algorithm ∧
+    key.acceptsSignature token.header.algorithm token.signingInput token.signature = true
+  claims : identity.claims = token.claims
+  identityPolicy : identity.Satisfies policy now
+
+private theorem verifyParsed_success {policy : Policy} {keys : Array VerificationKey} {now : Nat}
+    {token : Token} {identity : Identity}
+    (success : verifyParsed policy keys now token = .ok identity) :
+    VerificationEvidence policy keys now token identity := by
+  unfold verifyParsed at success
+  simp only [bind_success, require_success, exists_const] at success
+  rcases success with ⟨completion, policyValid, clockBound, allowed, purpose, unique, success⟩
+  cases completion
+  simp only [decide_eq_true_eq, Array.contains_iff_mem, beq_iff_eq] at clockBound allowed purpose unique
+  rcases Array.size_eq_one_iff.mp unique with ⟨key, selected⟩
+  simp only [selected, Array.getElem?_singleton] at success
+  rcases require_bind_success.mp success with ⟨signature, claims⟩
+  exact ⟨policyValid, clockBound, allowed, purpose,
+    ⟨key, selected, VerificationKey.acceptsSignature_algorithm signature, signature⟩,
+    (validateClaims_success claims).1, (validateClaims_success claims).2⟩
 
 def verify (policy : Policy) (keys : Array VerificationKey) (now : Nat) (token : String) : Except Error Identity := do
   verifyParsed policy keys now (← parseToken token)
+
+/-- Successful verification enforces the policy and checks the original compact signing bytes.
+The parser and cryptographic checkers are computational boundaries of this theorem. -/
+theorem verify_success {policy : Policy} {keys : Array VerificationKey} {now : Nat}
+    {raw : String} {identity : Identity} (success : verify policy keys now raw = .ok identity) :
+    ∃ token protectedPart payloadPart signaturePart,
+      parseToken raw = .ok token ∧
+      raw.splitOn "." = [protectedPart, payloadPart, signaturePart] ∧
+      token.signingInput = (protectedPart ++ "." ++ payloadPart).toUTF8 ∧
+      VerificationEvidence policy keys now token identity := by
+  rcases bind_success.mp success with ⟨token, parsed, verified⟩
+  rcases parseToken_signingInput parsed with ⟨protectedPart, payloadPart, signaturePart, parts, bytes⟩
+  exact ⟨token, protectedPart, payloadPart, signaturePart, parsed, parts, bytes,
+    verifyParsed_success verified⟩
 
 /-- Require one unambiguous bearer credential. Error rendering never includes it. -/
 def bearer (headers : Array (String × String)) : Except Error String := do

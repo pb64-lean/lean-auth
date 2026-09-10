@@ -14,7 +14,7 @@ instance : ToString Error := ⟨fun error => reprStr error⟩
 
 inductive Algorithm where
   | rs256 | es256 | ed25519 | legacyEdDsa
-deriving BEq, DecidableEq, Repr
+deriving BEq, DecidableEq, ReflBEq, LawfulBEq, Repr
 
 def Algorithm.name : Algorithm → String
   | .rs256 => "RS256" | .es256 => "ES256" | .ed25519 => "Ed25519" | .legacyEdDsa => "EdDSA"
@@ -185,9 +185,8 @@ def optionalString (document : Lean.Json) (key : String) : Except Error (Option 
   | .error _ => .ok none
   | .ok val => val.getStr? |>.map some |>.mapError (fun _ => Error.invalidClaims)
 
-def parseToken (text : String) : Except Error Token := do
-  if text.utf8ByteSize > 32768 then throw .tooLarge
-  let [protectedPart, payloadPart, signaturePart] := text.splitOn "." | throw .malformedToken
+private def parseTokenParts (protectedPart payloadPart signaturePart : String) :
+    Except Error (Header × Lean.Json × ByteArray) := do
   if protectedPart.isEmpty || payloadPart.isEmpty || signaturePart.isEmpty then throw .malformedToken
   let protectedBytes ← Base64Url.decode protectedPart 4096
   let payloadBytes ← Base64Url.decode payloadPart 16384
@@ -204,10 +203,33 @@ def parseToken (text : String) : Except Error Token := do
   let tokenType ← optionalString headerJson "typ"
   let claims ← StrictJson.parse payloadText 16384
   let _ ← claims.getObj? |>.mapError (fun _ => Error.invalidClaims)
-  return {
-    header := { algorithm, keyId, tokenType }
-    claims
-    signingInput := (protectedPart ++ "." ++ payloadPart).toUTF8
-    signature }
+  return ({ algorithm, keyId, tokenType }, claims, signature)
+
+def parseToken (text : String) : Except Error Token := do
+  if text.utf8ByteSize > 32768 then throw .tooLarge
+  let [protectedPart, payloadPart, signaturePart] := text.splitOn "." | throw .malformedToken
+  let (header, claims, signature) ← parseTokenParts protectedPart payloadPart signaturePart
+  return { header, claims, signingInput := (protectedPart ++ "." ++ payloadPart).toUTF8, signature }
+
+/-- Parsing retains the encoded protected header and payload as the signing input. -/
+theorem parseToken_signingInput {text : String} {token : Token}
+    (success : parseToken text = .ok token) :
+    ∃ protectedPart payloadPart signaturePart,
+      text.splitOn "." = [protectedPart, payloadPart, signaturePart] ∧
+      token.signingInput = (protectedPart ++ "." ++ payloadPart).toUTF8 := by
+  unfold parseToken at success
+  simp only [bind, Except.bind, pure, Except.pure] at success
+  split at success
+  · contradiction
+  · split at success
+    · rename_i protectedPart payloadPart signaturePart parts
+      cases parsed : parseTokenParts protectedPart payloadPart signaturePart with
+      | error error => simp [parsed] at success
+      | ok result =>
+        rcases result with ⟨header, claims, signature⟩
+        simp only [parsed, Except.ok.injEq] at success
+        subst token
+        exact ⟨protectedPart, payloadPart, signaturePart, parts, rfl⟩
+    · contradiction
 
 end AuthLean

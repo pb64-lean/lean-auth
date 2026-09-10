@@ -1,7 +1,36 @@
-load("@rules_lean//lean:defs.bzl", "lean_library", "lean_test")
+load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_library", "lean_test")
 package(default_visibility = ["//visibility:public"])
 lean_library(name = "auth_lean", srcs = ["AuthLean.lean"], strip_module_prefix = "lean", deps = ["//lean/AuthLean:core", "//lean/AuthLean:verify", "//lean/AuthLean:provider"])
 lean_test(name = "parser_test", srcs = ["Test/Parser.lean"], strip_module_prefix = "lean", deps = ["//lean/AuthLean:core"], size = "small")
 lean_library(name = "test_fixtures", srcs = ["Test/Fixtures.lean"], strip_module_prefix = "lean", deps = [":auth_lean"], testonly = True)
 lean_test(name = "verify_test", srcs = ["Test/Verify.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")
 lean_test(name = "provider_test", srcs = ["Test/Provider.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")
+
+lean_assurance_test(
+    name = "verification_assurance",
+    policy_mode = "exact",
+    module_prefixes = ["AuthLean"],
+    unaudited_module_prefixes = ["TLS13", "HaclStar"],
+    principal_theorems = [
+        "AuthLean.parseToken_signingInput",
+        "AuthLean.VerificationKey.acceptsSignature_algorithm",
+        "AuthLean.verify_success",
+    ],
+    principal_theorem_types = {
+        "AuthLean.parseToken_signingInput": "∀ {text : String} {token : AuthLean.Token}, AuthLean.parseToken text = Except.ok token → ∃ protectedPart payloadPart signaturePart, text.splitOn \".\" = [protectedPart, payloadPart, signaturePart] ∧ token.signingInput = (protectedPart ++ \".\" ++ payloadPart).toUTF8",
+        "AuthLean.VerificationKey.acceptsSignature_algorithm": "∀ {key : AuthLean.VerificationKey} {algorithm : AuthLean.Algorithm} {signingInput signature : ByteArray}, key.acceptsSignature algorithm signingInput signature = true → key.algorithm = algorithm",
+        "AuthLean.verify_success": "∀ {policy : AuthLean.Policy} {keys : Array AuthLean.VerificationKey} {now : Nat} {raw : String} {identity : AuthLean.Identity}, AuthLean.verify policy keys now raw = Except.ok identity → ∃ token protectedPart payloadPart signaturePart, AuthLean.parseToken raw = Except.ok token ∧ raw.splitOn \".\" = [protectedPart, payloadPart, signaturePart] ∧ token.signingInput = (protectedPart ++ \".\" ++ payloadPart).toUTF8 ∧ AuthLean.VerificationEvidence policy keys now token identity",
+    },
+    allowed_axioms = ["propext", "Classical.choice", "Quot.sound"],
+    expected_unsafe_constants = [],
+    expected_partial_definitions = ["AuthLean.Core.AuthLean.StrictJson.value"],
+    expected_opaque_constants = [],
+    expected_implemented_by = {},
+    expected_extern_declarations = {},
+    expected_native_targets = [
+        "@tls13-lean++_repo_rules+hacl//:hacl",
+        "@tls13-lean+//HaclStar:hacl_shim",
+        "@tls13-lean+//HaclStar:lean_runtime_headers",
+    ],
+    deps = ["//lean/AuthLean:verify"],
+)
