@@ -1,18 +1,24 @@
 # Optional service integration
 
-This separately rooted Bazel module uses portable sibling source overrides.
-Core lean-auth has no dependency on unpublished HTTP code. Run from the suite:
+This Bazel module builds the HTTP and gRPC adapters on Lean 4.35.0 against the
+enclosing `lean-auth` checkout. Its module manifest pins `rules_lean`,
+`grpc-lean` v0.2.0 (including its protobuf modules), `http2-lean` and
+`tls13-lean` to source archives. Git needs read access to the private
+`pb64-lean/http-lean` repository to fetch its pinned commit.
+
+From the `lean-auth` repository root, run the adapter tests and the HTTPS JWKS
+loopback with the checked-in lockfile. Bazel supplies the loopback's certificates
+and test key from the pinned TLS archive.
 
 ```sh
-bash lean-auth/integrations/service/test.sh
+cd integrations/service
+bazel test //... --lockfile_mode=error
 ```
 
-The runner prints exact checkout roots, HEADs and dirty status, overrides every
-relevant sibling explicitly, checks the strict lock graph, tests all adapters,
-and runs a real HTTPS JWKS loopback using the TLS repository's public test
-fixtures. This source profile is not a published immutable dependency graph.
+Run `bash test.sh` from that directory to check the strict module graph before
+running the same tests.
 
-Targets/imports:
+## Targets and imports
 
 - `:http`, `LeanAuth.Http`: `fetcher` for borrowed bounded, no-redirect clients;
   `handler provider mapper (principal → handler)` authenticates before body use.

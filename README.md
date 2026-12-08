@@ -88,10 +88,10 @@ Lake supports the standalone pure parser only. Tests cover actual RSA/OpenSSL,
 HACL* ES256/Ed25519, adversarial parsing/claims, concurrent refresh, rotation,
 backoff and deterministic clocks.
 
-The [service integration tests](integrations/service/README.md) exercise
-HTTP/gRPC principal mapping and a real TLS JWKS server. They require a sibling
-source workspace. Verification on Lean 4.35.0 awaits the `http-lean`,
-`http2-lean` and `grpc-lean` upgrades.
+The separately rooted service integration exercises HTTP/gRPC principal mapping
+and a real TLS JWKS server on Lean 4.35.0. It builds against this checkout and
+pinned upstream dependencies. Fetching the private `pb64-lean/http-lean`
+repository requires Git read access. [Service build and test instructions](integrations/service/README.md)
 
 Design references: [JWT best practices (RFC 8725)](https://www.rfc-editor.org/rfc/rfc8725.html),
 [JWS (RFC 7515)](https://www.rfc-editor.org/rfc/rfc7515.html),

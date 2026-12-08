@@ -1,24 +1,69 @@
-"""Optional exact-source workspace integration, pending immutable publication."""
+"""Optional HTTP and gRPC integration for the lean-auth checkout."""
 module(name = "lean_auth_service_integration", version = "0.1.0")
+
 bazel_dep(name = "lean-auth", version = "0.1.0", repo_name = "lean_auth")
 local_path_override(module_name = "lean-auth", path = "../..")
+
 bazel_dep(name = "http-lean", version = "0.1.0", repo_name = "http_lean")
-local_path_override(module_name = "http-lean", path = "../../../http-lean")
+git_override(
+    module_name = "http-lean",
+    commit = "1adbafa69a643e1221eba00114f0ae693ed2ad74",
+    remote = "https://github.com/pb64-lean/http-lean.git",
+)
+
 bazel_dep(name = "rules_lean", version = "0.1.0")
-local_path_override(module_name = "rules_lean", path = "../../../rules_lean")
-bazel_dep(name = "rules_lean_grpc", version = "0.1.0")
-local_path_override(module_name = "rules_lean_grpc", path = "../../../grpc-lean")
-# grpc-java 1.62's extension references a removed protobuf javalite repository.
-# Use the same reviewed transitive version as otel-lean's generated OTLP graph.
-bazel_dep(name = "grpc-java", version = "1.66.0")
+archive_override(
+    module_name = "rules_lean",
+    integrity = "sha256-+mvsMahwFY5/WcxE89Gqskio6HCFi1XSWEZonNSISpo=",
+    strip_prefix = "rules_lean-9803f8057d142ca3d652a8ba30f91cc260d05acc",
+    urls = ["https://github.com/pb64-lean/rules_lean/archive/9803f8057d142ca3d652a8ba30f91cc260d05acc.tar.gz"],
+)
+
+# The gRPC rules and their two vendored protobuf modules share one release archive.
+GRPC_ARCHIVE_URLS = ["https://github.com/pb64-lean/grpc-lean/archive/b1389a965a82338afa5ac8d5501de11e510acdc8.tar.gz"]
+GRPC_ARCHIVE_PREFIX = "grpc-lean-b1389a965a82338afa5ac8d5501de11e510acdc8"
+GRPC_ARCHIVE_INTEGRITY = "sha256-nGIT1r8OnclqzSu9a5Yn0+g43SE1JQ/U6DQWd7bV1gk="
+
+bazel_dep(name = "rules_lean_grpc", version = "0.2.0")
+archive_override(
+    module_name = "rules_lean_grpc",
+    integrity = GRPC_ARCHIVE_INTEGRITY,
+    strip_prefix = GRPC_ARCHIVE_PREFIX,
+    urls = GRPC_ARCHIVE_URLS,
+)
+
+bazel_dep(name = "grpc_lean_protobuf", version = "0.2.0")
+archive_override(
+    module_name = "grpc_lean_protobuf",
+    integrity = GRPC_ARCHIVE_INTEGRITY,
+    strip_prefix = GRPC_ARCHIVE_PREFIX + "/third_party/Lean-zh/protobuf",
+    urls = GRPC_ARCHIVE_URLS,
+)
+
+bazel_dep(name = "grpc_lean_protobuf_binary", version = "0.2.0")
+archive_override(
+    module_name = "grpc_lean_protobuf_binary",
+    integrity = GRPC_ARCHIVE_INTEGRITY,
+    strip_prefix = GRPC_ARCHIVE_PREFIX + "/third_party/Lean-zh/binary",
+    urls = GRPC_ARCHIVE_URLS,
+)
+
 bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
-local_path_override(module_name = "http2-lean", path = "../../../http2-lean")
+archive_override(
+    module_name = "http2-lean",
+    integrity = "sha256-Sh8jZRaxo6kEaW9sDrPeB/BxSk0BVpQByHqXVdgLb7M=",
+    strip_prefix = "http2-lean-831cb714aaf404790294807831a8224f12087daf",
+    urls = ["https://github.com/pb64-lean/http2-lean/archive/831cb714aaf404790294807831a8224f12087daf.tar.gz"],
+)
+
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
-local_path_override(module_name = "tls13-lean", path = "../../../tls13-lean")
-bazel_dep(name = "grpc_lean_protobuf", version = "0.1.0")
-local_path_override(module_name = "grpc_lean_protobuf", path = "../../../grpc-lean/third_party/Lean-zh/protobuf")
-bazel_dep(name = "grpc_lean_protobuf_binary", version = "0.1.0")
-local_path_override(module_name = "grpc_lean_protobuf_binary", path = "../../../grpc-lean/third_party/Lean-zh/binary")
+archive_override(
+    module_name = "tls13-lean",
+    integrity = "sha256-nDcnQ6pBtxPVM3OBnR0D76YA1uIoQozdz+IuwItGXzk=",
+    strip_prefix = "tls13-lean-0afdbe38f53e5ad3c8906aaf59eb9ff47e1337c0",
+    urls = ["https://github.com/pb64-lean/tls13-lean/archive/0afdbe38f53e5ad3c8906aaf59eb9ff47e1337c0.tar.gz"],
+)
+
 lean = use_extension("@rules_lean//lean:extensions.bzl", "lean")
 lean.nix_toolchain(
     name = "lean4",
