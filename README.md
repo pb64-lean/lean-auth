@@ -81,15 +81,17 @@ bazel test //... --jobs=4
 bazel mod graph --lockfile_mode=error
 lake build auth_parser_test
 .lake/build/bin/auth_parser_test
-bash integrations/service/test.sh
 ```
 
-Bazel is authoritative for native crypto. Lake supports the standalone pure
-parser only. Tests cover actual RSA/OpenSSL, HACL* ES256/Ed25519, adversarial
-parsing/claims, concurrent refresh, rotation, backoff and deterministic clocks.
-Optional tests exercise HTTP/gRPC principal mapping and a real TLS JWKS server.
-Optional integrations currently require the sibling source workspace; no
-unpublished archive pin or remote repository is invented.
+Bazel and Lake use Lean 4.35.0. Bazel is authoritative for native crypto.
+Lake supports the standalone pure parser only. Tests cover actual RSA/OpenSSL,
+HACL* ES256/Ed25519, adversarial parsing/claims, concurrent refresh, rotation,
+backoff and deterministic clocks.
+
+The [service integration tests](integrations/service/README.md) exercise
+HTTP/gRPC principal mapping and a real TLS JWKS server. They require a sibling
+source workspace. Verification on Lean 4.35.0 awaits the `http-lean`,
+`http2-lean` and `grpc-lean` upgrades.
 
 Design references: [JWT best practices (RFC 8725)](https://www.rfc-editor.org/rfc/rfc8725.html),
 [JWS (RFC 7515)](https://www.rfc-editor.org/rfc/rfc7515.html),
