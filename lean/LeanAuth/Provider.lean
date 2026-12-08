@@ -10,6 +10,9 @@ structure CacheConfig where
   failureBackoffSeconds : Nat := 5
   negativeTtlSeconds : Nat := 60
   maximumNegativeEntries : Nat := 128
+  /-- When true, skip unsupported public keys/encryption keys in public OIDC JWKS
+  sets while still rejecting private key material and duplicate key IDs. -/
+  lenientJwks : Bool := false
 
 /-- Trusted fixed-endpoint fetch capability. The production HTTP adapter owns
 body/deadline/redirect bounds; tokens never select or modify the endpoint. -/
@@ -71,7 +74,7 @@ private def Provider.refresh (provider : Provider) (signal : IO.Promise Bool) : 
   let result ← try
       match ← provider.fetch with
       | .error error => pure (.error error)
-      | .ok text => pure (parseJwks text)
+      | .ok text => pure (if provider.config.lenientJwks then parseJwksFiltered text else parseJwks text)
     catch _ => pure (.error Error.unavailable)
   let finished ← try pure (some (← provider.cacheSeconds)) catch _ => pure none
   let success ← provider.state.atomically do
@@ -125,7 +128,7 @@ def Provider.authenticate (provider : Provider) (credential : String) : IO (Exce
       | .ok token => pure token
       | .error error => return .error error
     unless provider.policy.algorithms.contains token.header.algorithm do return .error .unsupportedAlgorithm
-    unless token.header.tokenType == some provider.policy.tokenType do return .error .invalidHeader
+    unless provider.policy.acceptsTokenType token.header.tokenType do return .error .invalidHeader
     let now ← provider.nowSeconds
     if now > 253402300799 then return .error .invalidClaims
     let decision ← provider.decide token.header.keyId (← provider.cacheSeconds)

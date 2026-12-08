@@ -73,6 +73,10 @@ private def parseKey (document : Lean.Json) : Except Error VerificationKey := do
     | _ => throw .invalidKey
   return ⟨keyId, algorithm, material⟩
 
+private def hasPrivateJwkField (document : Lean.Json) : Bool :=
+  #["d", "p", "q", "dp", "dq", "qi", "oth", "k"].any fun field =>
+    (document.getObjVal? field).isOk
+
 /-- Public-only JWK sets with explicit key IDs; ambiguity and unusable entries
 fail closed instead of silently changing which key an identifier selects. -/
 def parseJwks (text : String) : Except Error (Array VerificationKey) := do
@@ -88,14 +92,41 @@ def parseJwks (text : String) : Except Error (Array VerificationKey) := do
     output := output.push key
   return output
 
+/-- Public OIDC JWKS parser that ignores encryption keys and unsupported public key
+types/algorithms while still rejecting private key material, duplicate key IDs,
+malformed JSON, and sets with no usable verification keys. -/
+def parseJwksFiltered (text : String) : Except Error (Array VerificationKey) := do
+  let document ← StrictJson.parse text 65536 |>.mapError (fun _ => Error.invalidKey)
+  let keys ← (document.getObjVal? "keys" >>= Lean.Json.getArr?) |>.mapError (fun _ => Error.invalidKey)
+  if keys.isEmpty || keys.size > 64 then throw .invalidKey
+  let mut seen : Std.HashSet String := {}
+  let mut output := #[]
+  for raw in keys do
+    let _ ← raw.getObj? |>.mapError (fun _ => Error.invalidKey)
+    if hasPrivateJwkField raw then throw .invalidKey
+    if let some keyId ← optionalString raw "kid" |>.mapError (fun _ => Error.invalidKey) then
+      if keyId.isEmpty || keyId.utf8ByteSize > 128 then throw .invalidKey
+      if seen.contains keyId then throw .invalidKey
+      seen := seen.insert keyId
+    match parseKey raw with
+    | .ok key => output := output.push key
+    | .error _ => pure ()
+  if output.isEmpty then throw .invalidKey
+  return output
+
 structure Policy where
   issuer : String
   audience : String
   algorithms : Array Algorithm := #[.rs256, .es256, .ed25519]
   /-- Explicit token purpose prevents access-token/ID-token substitution. -/
   tokenType : String := "at+jwt"
+  /-- Permit omitted `typ` header when explicitly opted in (e.g. OIDC ID tokens). -/
+  allowMissingTokenType : Bool := false
   clockSkewSeconds : Nat := 30
   maximumLifetimeSeconds : Nat := 86400
+
+def Policy.acceptsTokenType (policy : Policy) (tokenType : Option String) : Bool :=
+  tokenType == some policy.tokenType || (policy.allowMissingTokenType && tokenType.isNone)
 
 def Policy.validate (policy : Policy) : Except Error Unit := do
   if policy.issuer.isEmpty || policy.issuer.utf8ByteSize > 2048 ||
@@ -243,7 +274,7 @@ private def verifyParsed (policy : Policy) (keys : Array VerificationKey) (now :
   policy.validate
   require (now ≤ 253402300799) .invalidClaims
   require (policy.algorithms.contains token.header.algorithm) .unsupportedAlgorithm
-  require (token.header.tokenType == some policy.tokenType) .invalidHeader
+  require (policy.acceptsTokenType token.header.tokenType) .invalidHeader
   let candidates := keys.filter (fun key => key.keyId == token.header.keyId)
   require (candidates.size == 1) .invalidKey
   let some key := candidates[0]? | throw .invalidKey
@@ -256,7 +287,7 @@ structure VerificationEvidence (policy : Policy) (keys : Array VerificationKey) 
   policyValid : policy.validate = .ok ()
   clockBound : now ≤ 253402300799
   algorithmAllowed : token.header.algorithm ∈ policy.algorithms
-  tokenPurpose : token.header.tokenType = some policy.tokenType
+  tokenPurpose : policy.acceptsTokenType token.header.tokenType = true
   signingKey : ∃ key,
     keys.filter (fun candidate => candidate.keyId == token.header.keyId) = #[key] ∧
     key.algorithm = token.header.algorithm ∧
@@ -272,7 +303,7 @@ private theorem verifyParsed_success {policy : Policy} {keys : Array Verificatio
   simp only [bind_success, require_success, exists_const] at success
   rcases success with ⟨completion, policyValid, clockBound, allowed, purpose, unique, success⟩
   cases completion
-  simp only [decide_eq_true_eq, Array.contains_iff_mem, beq_iff_eq] at clockBound allowed purpose unique
+  simp only [decide_eq_true_eq, Array.contains_iff_mem, beq_iff_eq] at clockBound allowed unique
   rcases Array.size_eq_one_iff.mp unique with ⟨key, selected⟩
   simp only [selected, Array.getElem?_singleton] at success
   rcases require_bind_success.mp success with ⟨signature, claims⟩

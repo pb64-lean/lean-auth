@@ -1,0 +1,222 @@
+import Test.Fixtures
+
+open LeanAuth LeanAuth.OAuth Test.Fixtures Lean
+
+private def rejected (result : Except OAuthError α) (expected : OAuthError) : Bool :=
+  match result with | .error err => err == expected | .ok _ => false
+
+private def signIdToken (payload : Lean.Json) (kid : String := "key")
+    (typ? : Option String := some "JWT") : String := Id.run do
+  let headerFields := [("alg", .str "Ed25519"), ("kid", .str kid)] ++
+    (match typ? with | some t => [("typ", .str t)] | none => [])
+  let header := json headerFields
+  let input := Base64Url.encode header.compress.toUTF8 ++ "." ++ Base64Url.encode payload.compress.toUTF8
+  return input ++ "." ++ Base64Url.encode (HaclStar.Signature.ed25519Sign seed input.toUTF8)
+
+def main : IO Unit := do
+  -- 1. RFC 7636 Appendix B PKCE S256 test vector
+  let rfcVerifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+  let rfcChallenge := "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+  check (Pkce.validVerifier rfcVerifier) "RFC 7636 verifier syntax"
+  check (Pkce.challengeOf rfcVerifier == rfcChallenge) "RFC 7636 S256 test vector"
+  check (!Pkce.validVerifier "too-short") "short verifier rejected"
+  let generated ← Pkce.generate
+  check (Pkce.validVerifier generated.verifier) "generated verifier valid"
+  check (generated.challenge == Pkce.challengeOf generated.verifier) "generated challenge matches"
+
+  -- 2. Constant-time comparison & URL/form encoding & open-redirect sanitization
+  check (constantTimeEqual "abc" "abc") "constant-time equal"
+  check (!constantTimeEqual "abc" "abd") "constant-time unequal"
+  check (!constantTimeEqual "abc" "ab") "constant-time length mismatch"
+  check (percentEncode "https://lean.softshell.ai/auth/google/callback?a=1 b" ==
+    "https%3A%2F%2Flean.softshell.ai%2Fauth%2Fgoogle%2Fcallback%3Fa%3D1%20b") "RFC 3986 percent-encoding"
+  check (sanitizeReturnTo (some "/#narrow/channel/general") == "/#narrow/channel/general") "safe relative returnTo"
+  check (sanitizeReturnTo (some "//evil.example") == "/") "protocol-relative open redirect blocked"
+  check (sanitizeReturnTo (some "https://evil.example") == "/") "absolute open redirect blocked"
+  check (sanitizeReturnTo (some "/\r\nSet-Cookie: x=1") == "/") "CRLF returnTo blocked"
+
+  -- 3. ProviderConfig validation & GCP client JSON parsing
+  let googleCfg := ProviderConfig.google "client-123" "secret-456"
+    "https://lean.softshell.ai/auth/google/callback"
+    (accessType? := some "offline") (prompt? := some "select_account") (includeGrantedScopes := true)
+  check googleCfg.validate.isOk "Google preset validates"
+  check (rejected ({ googleCfg with tokenEndpoint := "http://insecure.example/token" }).validate .invalidConfig)
+    "non-HTTPS token endpoint rejected"
+  check (rejected ({ googleCfg with redirectUri := "http://evil.example/cb" }).validate .invalidConfig)
+    "non-localhost HTTP redirect URI rejected"
+  check (({ googleCfg with redirectUri := "http://localhost:8080/auth/google/callback" }).validate.isOk)
+    "localhost HTTP redirect URI permitted for dev"
+
+  let sampleGcpJson := json [("web", json [
+    ("client_id", .str "819594.apps.googleusercontent.com"),
+    ("client_secret", .str "test-secret"),
+    ("redirect_uris", .arr #[.str "https://lean.softshell.ai/auth/google/callback", .str "http://localhost:8080/auth/google/callback"])
+  ])] |>.compress
+  let .ok parsedCfg := ProviderConfig.parseGoogleClientJson sampleGcpJson "https://lean.softshell.ai/auth/google/callback"
+    | throw (IO.userError "valid GCP JSON parsed")
+  check (parsedCfg.clientId == "819594.apps.googleusercontent.com") "GCP client_id extracted"
+  check (rejected (ProviderConfig.parseGoogleClientJson sampleGcpJson "https://other.example/cb") .invalidConfig)
+    "unlisted redirect_uri rejected"
+
+  -- 4. Authorization URL generation & callback validation
+  let testCfg : ProviderConfig := {
+    issuer := "https://issuer.example"
+    authorizationEndpoint := "https://issuer.example/authorize"
+    tokenEndpoint := "https://issuer.example/token"
+    jwksEndpoint := "https://issuer.example/jwks"
+    revocationEndpoint? := some "https://issuer.example/revoke"
+    clientId := "lip-client"
+    clientSecret := "lip-secret"
+    redirectUri := "https://lean.softshell.ai/auth/google/callback"
+    algorithms := #[.ed25519]
+    hostedDomain? := none
+    accessType? := some "offline"
+    includeGrantedScopes := true
+    clockSkewSeconds := 0
+  }
+  let .ok (tx, authUrl) ← startAuthorization testCfg 600 #["https://www.googleapis.com/auth/calendar.readonly"]
+    (returnTo? := some "/chat") (loginHint? := some "alice@softshell.ai") (nowSeconds := pure 1000)
+    | throw (IO.userError "startAuthorization succeeded")
+  check (authUrl.startsWith "https://issuer.example/authorize?") "authorize URL prefix"
+  check (authUrl.contains "code_challenge_method=S256") "PKCE S256 in authorize URL"
+  check (authUrl.contains ("code_challenge=" ++ Pkce.challengeOf tx.codeVerifier)) "PKCE challenge matches verifier"
+  check (authUrl.contains ("state=" ++ tx.state)) "state in authorize URL"
+  check (authUrl.contains ("nonce=" ++ tx.nonce)) "nonce in authorize URL"
+  check (authUrl.contains "access_type=offline") "offline access_type"
+  check (authUrl.contains "include_granted_scopes=true") "incremental scopes flag"
+  check (tx.expiresAt == 1600 && tx.returnTo == "/chat") "transaction expiry and returnTo"
+
+  check ((validateCallback tx { code? := some "auth-code-1", state? := some tx.state } 1599).toOption == some "auth-code-1")
+    "valid callback accepted"
+  check (rejected (validateCallback tx { code? := some "auth-code-1", state? := some tx.state } 1600) .expiredTransaction)
+    "expired transaction rejected"
+  check (rejected (validateCallback tx { code? := some "auth-code-1", state? := some "wrong-state" } 1100) .invalidState)
+    "CSRF state mismatch rejected"
+  check (rejected (validateCallback tx { error? := some "access_denied", state? := some tx.state } 1100) .accessDenied)
+    "access_denied mapped cleanly"
+  check (rejected (validateCallback tx { error? := some "server_error", state? := some tx.state } 1100) .providerError)
+    "provider error mapped cleanly"
+
+  -- 5. Filtered JWKS parsing (skips enc / unknown keys, still rejects private fields & duplicates)
+  let encKey := json [("kty", .str "RSA"), ("use", .str "enc"), ("kid", .str "enc-1"), ("n", .str "AQAB"), ("e", .str "AQAB")]
+  let es384Key := json [("kty", .str "EC"), ("crv", .str "P-384"), ("alg", .str "ES384"), ("use", .str "sig"), ("kid", .str "ec-384"), ("x", .str "AA"), ("y", .str "AA")]
+  let mixedJwks := (json [("keys", .arr #[encKey, es384Key, jwk "key"])]).compress
+  check (!(parseJwks mixedJwks).isOk) "strict parseJwks rejects mixed set"
+  let .ok filteredKeys := parseJwksFiltered mixedJwks | throw (IO.userError "filtered parseJwks accepts mixed set")
+  check (filteredKeys.size == 1 && (filteredKeys[0]?.map (·.keyId)) == some "key") "filtered parseJwks keeps valid key"
+  let leakedPrivate := (json [("keys", .arr #[replace (jwk "bad") "d" (.str "secret"), jwk "key"])]).compress
+  check (!(parseJwksFiltered leakedPrivate).isOk) "filtered parseJwks still rejects private JWK fields"
+  let dupKids := (json [("keys", .arr #[encKey, replace (jwk "enc-1") "use" (.str "sig")])]).compress
+  check (!(parseJwksFiltered dupKids).isOk) "filtered parseJwks still rejects duplicate kids"
+
+  -- 6. OIDC ID token verification (typ=JWT, omitted typ, nonce, azp, hd, email_verified)
+  let idClaims := json [
+    ("iss", .str testCfg.issuer), ("sub", .str "google-sub-42"), ("aud", .str testCfg.clientId),
+    ("iat", toJson (1000 : Nat)), ("exp", toJson (2000 : Nat)), ("nonce", .str tx.nonce),
+    ("email", .str "alice@softshell.ai"), ("email_verified", .bool true),
+    ("name", .str "Alice"), ("hd", .str "softshell.ai")
+  ]
+  let .ok verified := verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken idClaims "key" (some "JWT"))
+    | throw (IO.userError "valid JWT-typed ID token")
+  check (verified.subject == "google-sub-42" && verified.email? == some "alice@softshell.ai" &&
+    verified.emailVerified && verified.name? == some "Alice" && verified.hostedDomain? == some "softshell.ai")
+    "OIDC claims extracted"
+  check ((verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken idClaims "key" none)).isOk)
+    "OIDC ID token without typ header accepted"
+  check (rejected (verifyIdToken testCfg filteredKeys 1100 "wrong-nonce" (signIdToken idClaims "key" (some "JWT"))) .nonceMismatch)
+    "ID token nonce mismatch rejected"
+  let multiAudNoAzp := replace idClaims "aud" (.arr #[.str "other-client", .str testCfg.clientId])
+  check (rejected (verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken multiAudNoAzp)) .azpMismatch)
+    "multi-audience ID token without azp rejected"
+  let multiAudGoodAzp := replace multiAudNoAzp "azp" (.str testCfg.clientId)
+  check ((verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken multiAudGoodAzp)).isOk)
+    "multi-audience ID token with matching azp accepted"
+  let hdCfg := { testCfg with hostedDomain? := some "softshell.ai" }
+  check ((verifyIdToken hdCfg filteredKeys 1100 tx.nonce (signIdToken idClaims)).isOk) "matching hd accepted"
+  check (rejected (verifyIdToken hdCfg filteredKeys 1100 tx.nonce (signIdToken (replace idClaims "hd" (.str "other.org")))) .hostedDomainMismatch)
+    "wrong hd rejected"
+
+  -- 7. ChaCha20-Poly1305 TokenCipher envelope encryption
+  let hexKey := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  let .ok keyBytes := TokenCipher.parseKey hexKey | throw (IO.userError "hex key parsed")
+  let .ok keyBytesB64 := TokenCipher.parseKey (Base64Url.encode keyBytes) | throw (IO.userError "b64url key parsed")
+  check (keyBytes == keyBytesB64) "hex and base64url key equivalence"
+  let aad := "https://accounts.google.com|sub-42|user-1".toUTF8
+  let .ok env ← TokenCipher.encrypt keyBytes aad "refresh-token-secret-value"
+    | throw (IO.userError "encrypt succeeded")
+  check ((TokenCipher.decrypt keyBytes aad env).toOption == some "refresh-token-secret-value") "decrypt roundtrip"
+  check (rejected (TokenCipher.decrypt keyBytes "wrong-aad".toUTF8 env) .cipherError) "wrong AAD rejected"
+  check (rejected (TokenCipher.decrypt (keyBytes.set! 0 255) aad env) .cipherError) "wrong key rejected"
+  check (rejected (TokenCipher.decrypt keyBytes aad (env ++ "A")) .cipherError) "tampered ciphertext rejected"
+
+  -- 8. Full mock OAuthClient flow (code exchange, refresh preserving refresh_token, revocation, coalesced RefreshManager)
+  let tokenCalls ← Std.Mutex.new (0 : Nat)
+  let revoked ← Std.Mutex.new false
+  let mockTransport : OAuthTransport := {
+    postForm := fun url body => do
+      if url == testCfg.tokenEndpoint then
+        let count ← tokenCalls.atomically do modify (· + 1); get
+        if body.contains "grant_type=authorization_code" then
+          check (body.contains ("code_verifier=" ++ tx.codeVerifier)) "PKCE verifier sent in exchange"
+          check (body.contains "client_secret=lip-secret") "client_secret sent in exchange"
+          let resp := json [
+            ("access_token", .str "at-1"), ("token_type", .str "Bearer"),
+            ("expires_in", toJson (3600 : Nat)), ("refresh_token", .str "rt-1"),
+            ("scope", .str "openid email profile"),
+            ("id_token", .str (signIdToken idClaims))
+          ]
+          return .ok (200, resp.compress)
+        else if body.contains "grant_type=refresh_token" then
+          let resp := json [
+            ("access_token", .str s!"at-refreshed-{count}"), ("token_type", .str "Bearer"),
+            ("expires_in", toJson (3600 : Nat))
+          ]
+          return .ok (200, resp.compress)
+        else
+          return .ok (400, "{\"error\":\"unsupported_grant_type\"}")
+      else if some url == testCfg.revocationEndpoint? then
+        check (body.contains "token=rt-1") "revocation sent token"
+        revoked.atomically (set true)
+        return .ok (200, "")
+      else
+        return .error .transportError
+  }
+  let jwksProv ← Provider.create testCfg.idTokenPolicy (pure (.ok mixedJwks)) { lenientJwks := true } (pure 1100) (pure 0)
+  let client : OAuthClient := { config := testCfg, jwksProvider := jwksProv, transport := mockTransport, nowSeconds := pure 1100 }
+  let .ok (tokens, claims) ← client.completeAuthorization tx { code? := some "code-xyz", state? := some tx.state }
+    | throw (IO.userError "completeAuthorization succeeded")
+  check (tokens.accessToken == "at-1" && tokens.refreshToken? == some "rt-1" && tokens.expiresAt? == some 4700)
+    "token exchange result"
+  check (claims.subject == "google-sub-42") "OIDC subject verified"
+  let .ok refreshed ← client.refreshToken "rt-1" | throw (IO.userError "refreshToken succeeded")
+  check (refreshed.accessToken.startsWith "at-refreshed-" && refreshed.refreshToken? == some "rt-1")
+    "refresh preserved original refresh_token"
+  check ((← client.revokeToken "rt-1" (some "refresh_token")).isOk && (← revoked.atomically get))
+    "revocation succeeded"
+
+  -- Coalesced RefreshManager test
+  let rm ← RefreshManager.create
+  let entered ← IO.Promise.new
+  let release ← IO.Promise.new
+  let refreshCount ← Std.Mutex.new (0 : Nat)
+  let slowRefresh : IO (Except OAuthError TokenSet) := do
+    let c ← refreshCount.atomically do modify (· + 1); get
+    if c == 1 then
+      entered.resolve ()
+      let _ ← IO.wait release.result?
+    return .ok { accessToken := s!"shared-{c}", tokenType := "Bearer", refreshToken? := some "rt-1" }
+  let owner ← IO.asTask (rm.coalesce "user-1:google" slowRefresh) .dedicated
+  let _ ← IO.wait entered.result?
+  let waiters ← (List.range 8).mapM fun _ => IO.asTask (rm.coalesce "user-1:google" slowRefresh) .dedicated
+  while (← rm.waiterCount "user-1:google") < 8 do
+    IO.sleep 1
+  release.resolve ()
+  let .ok (.ok ownerTok) ← IO.wait owner | throw (IO.userError "coalesce owner failed")
+  check (ownerTok.accessToken == "shared-1") "coalesce owner token"
+  for w in waiters do
+    let .ok (.ok wTok) ← IO.wait w | throw (IO.userError "coalesce waiter failed")
+    check (wTok.accessToken == "shared-1") "coalesce waiter shared result"
+  check ((← refreshCount.atomically get) == 1) "concurrent refreshes coalesced to 1 call"
+
+  jwksProv.close
+  IO.println "LeanAuth OAuth 2.0 / OIDC unit tests passed"

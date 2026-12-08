@@ -13,3 +13,15 @@ lean_library(
     strip_module_prefix = "lean",
     deps = [":core", "@tls13_lean//TLS13:tls13", "@tls13_lean//HaclStar:haclstar"],
 )
+lean_library(
+    name = "oauth",
+    srcs = ["OAuth.lean"],
+    strip_module_prefix = "lean",
+    deps = [":provider", "@tls13_lean//HaclStar:haclstar"],
+)
+lean_library(
+    name = "oauth_http",
+    srcs = ["OAuth/Http.lean"],
+    strip_module_prefix = "lean",
+    deps = [":oauth", "@http_lean//:transport"],
+)

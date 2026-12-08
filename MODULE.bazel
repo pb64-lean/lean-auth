@@ -1,18 +1,32 @@
-"""JWT/JWK identity verification with a transport-independent policy boundary."""
+"""JWT/JWK identity verification and OAuth 2.0 / OIDC client library for Lean."""
 module(name = "lean-auth", version = "0.1.0", compatibility_level = 1)
 bazel_dep(name = "rules_lean", version = "0.1.0")
 archive_override(
     module_name = "rules_lean",
-    integrity = "sha256-+mvsMahwFY5/WcxE89Gqskio6HCFi1XSWEZonNSISpo=",
-    strip_prefix = "rules_lean-9803f8057d142ca3d652a8ba30f91cc260d05acc",
-    urls = ["https://github.com/pb64-lean/rules_lean/archive/9803f8057d142ca3d652a8ba30f91cc260d05acc.tar.gz"],
+    integrity = "sha256-P7/GnXRGkVlDKwtrg9WFNn8ham56sdaVBfB4MFRpYR8=",
+    strip_prefix = "rules_lean-97feb32e08765837930e5a9dcdebd7ffc7526a15",
+    urls = ["https://github.com/pb64-lean/rules_lean/archive/97feb32e08765837930e5a9dcdebd7ffc7526a15.tar.gz"],
 )
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
 archive_override(
     module_name = "tls13-lean",
-    integrity = "sha256-nDcnQ6pBtxPVM3OBnR0D76YA1uIoQozdz+IuwItGXzk=",
-    strip_prefix = "tls13-lean-0afdbe38f53e5ad3c8906aaf59eb9ff47e1337c0",
-    urls = ["https://github.com/pb64-lean/tls13-lean/archive/0afdbe38f53e5ad3c8906aaf59eb9ff47e1337c0.tar.gz"],
+    integrity = "sha256-rabqbIi12F6qrgmos9zsrxZ4CT6OkzhHTN6v1BHst+A=",
+    strip_prefix = "tls13-lean-dfad9f1dd13405482794aeee8c78382e34ef3879",
+    urls = ["https://github.com/pb64-lean/tls13-lean/archive/dfad9f1dd13405482794aeee8c78382e34ef3879.tar.gz"],
+)
+bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
+archive_override(
+    module_name = "http2-lean",
+    integrity = "sha256-Sh8jZRaxo6kEaW9sDrPeB/BxSk0BVpQByHqXVdgLb7M=",
+    strip_prefix = "http2-lean-831cb714aaf404790294807831a8224f12087daf",
+    urls = ["https://github.com/pb64-lean/http2-lean/archive/831cb714aaf404790294807831a8224f12087daf.tar.gz"],
+)
+bazel_dep(name = "http-lean", version = "0.1.0", repo_name = "http_lean")
+archive_override(
+    module_name = "http-lean",
+    integrity = "sha256-m2bEgfCbOKedAqf/c+3V+1aHwPcor++Y8pnGTFeJfQs=",
+    strip_prefix = "http-lean-1adbafa69a643e1221eba00114f0ae693ed2ad74",
+    urls = ["https://github.com/pb64-lean/http-lean/archive/1adbafa69a643e1221eba00114f0ae693ed2ad74.tar.gz"],
 )
 lean = use_extension("@rules_lean//lean:extensions.bzl", "lean", dev_dependency = True)
 lean.nix_toolchain(

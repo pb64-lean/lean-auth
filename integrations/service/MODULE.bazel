@@ -5,18 +5,19 @@ bazel_dep(name = "lean-auth", version = "0.1.0", repo_name = "lean_auth")
 local_path_override(module_name = "lean-auth", path = "../..")
 
 bazel_dep(name = "http-lean", version = "0.1.0", repo_name = "http_lean")
-git_override(
+archive_override(
     module_name = "http-lean",
-    commit = "1adbafa69a643e1221eba00114f0ae693ed2ad74",
-    remote = "https://github.com/pb64-lean/http-lean.git",
+    integrity = "sha256-m2bEgfCbOKedAqf/c+3V+1aHwPcor++Y8pnGTFeJfQs=",
+    strip_prefix = "http-lean-1adbafa69a643e1221eba00114f0ae693ed2ad74",
+    urls = ["https://github.com/pb64-lean/http-lean/archive/1adbafa69a643e1221eba00114f0ae693ed2ad74.tar.gz"],
 )
 
 bazel_dep(name = "rules_lean", version = "0.1.0")
 archive_override(
     module_name = "rules_lean",
-    integrity = "sha256-+mvsMahwFY5/WcxE89Gqskio6HCFi1XSWEZonNSISpo=",
-    strip_prefix = "rules_lean-9803f8057d142ca3d652a8ba30f91cc260d05acc",
-    urls = ["https://github.com/pb64-lean/rules_lean/archive/9803f8057d142ca3d652a8ba30f91cc260d05acc.tar.gz"],
+    integrity = "sha256-P7/GnXRGkVlDKwtrg9WFNn8ham56sdaVBfB4MFRpYR8=",
+    strip_prefix = "rules_lean-97feb32e08765837930e5a9dcdebd7ffc7526a15",
+    urls = ["https://github.com/pb64-lean/rules_lean/archive/97feb32e08765837930e5a9dcdebd7ffc7526a15.tar.gz"],
 )
 
 # The gRPC rules and their two vendored protobuf modules share one release archive.

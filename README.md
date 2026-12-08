@@ -73,6 +73,30 @@ supplies an actual managed HTTPS client (certificate/hostname verification,
 redirects disabled, 64KiB body and finite timeout), HTTP handler principal
 capture and gRPC END_HEADERS authorization before request DATA processing.
 
+## OAuth 2.0 / OpenID Connect client
+
+`LeanAuth.OAuth` (`//:oauth`, also re-exported by `//:lean_auth`) adds a
+transport-independent OAuth 2.0 / OIDC client layer:
+
+- **Authorization Code + PKCE (`S256`)**: CSPRNG `state`, `nonce`, and 256-bit
+  PKCE verifiers (`Pkce.generate`, `startAuthorization`), open-redirect
+  sanitization (`sanitizeReturnTo`), constant-time callback validation
+  (`validateCallback`, proven by `validateCallback_success`), and GCP Web Client
+  JSON / Google preset support (`ProviderConfig.google`,
+  `ProviderConfig.parseGoogleClientJson`).
+- **OIDC ID-token verification**: `verifyIdToken` chains `LeanAuth.verify`
+  (with `typ: "JWT"` or omitted `typ` and optional `parseJwksFiltered` for
+  public OIDC JWKS sets) with OIDC Core §3.1.3.7 `nonce`, `azp`, and optional
+  `hd` checks, backed by `verifyIdToken_success` in `//lean:verification_assurance`.
+- **Token lifecycle & at-rest encryption**: `authorization_code` exchange,
+  `refresh_token` grant with coalesced per-grant refresh (`RefreshManager`),
+  RFC 7009 revocation, and ChaCha20-Poly1305 AEAD envelope encryption
+  (`TokenCipher`) bound to caller-supplied AAD.
+- **Managed HTTPS transport (`//:oauth_http`, `LeanAuth.OAuth.Http`)**: wires
+  `OAuthClient` and OIDC Discovery (`/.well-known/openid-configuration`) to
+  `HttpLean.Transport` (TLS 1.3 via `tls13-lean`, redirects disabled, 64 KiB
+  response cap, finite deadlines).
+
 ## Build and test
 
 ```sh
