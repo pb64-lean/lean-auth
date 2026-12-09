@@ -1,5 +1,6 @@
 import LeanAuth.Provider
 import HaclStar.ConstantTime
+import HaclStar.Hex
 import HaclStar.Sha256
 import HaclStar.Aead
 import Std.Data.HashMap
@@ -568,28 +569,12 @@ Ciphertexts bind AAD (such as issuer + subject + user ID) and serialize as
 `v1.<base64url-nonce>.<base64url-ciphertext-and-tag>`. -/
 namespace TokenCipher
 
-private def hexVal (c : Char) : Option Nat :=
-  let n := c.toNat
-  if 48 ≤ n && n ≤ 57 then some (n - 48)
-  else if 65 ≤ n && n ≤ 70 then some (n - 55)
-  else if 97 ≤ n && n ≤ 102 then some (n - 87)
-  else none
-
-private def decodeHex32 (text : String) : Option ByteArray := do
-  let chars := text.toList.toArray
-  guard (chars.size == 64)
-  let mut out := ByteArray.emptyWithCapacity 32
-  for i in [:32] do
-    let hi ← hexVal chars[2 * i]!
-    let lo ← hexVal chars[2 * i + 1]!
-    out := out.push (UInt8.ofNat (16 * hi + lo))
-  return out
-
 /-- Parse a 32-byte encryption key from 64 hex characters or canonical 43-char base64url. -/
 def parseKey (raw : String) : Except OAuthError ByteArray := do
   let trimmed := raw.trimAscii.toString
-  if let some bytes := decodeHex32 trimmed then
-    return bytes
+  if trimmed.length == 64 then
+    if let some bytes := HaclStar.Hex.decode? trimmed then
+      if bytes.size == 32 then return bytes
   match Base64Url.decode trimmed 32 with
   | .ok bytes =>
       if bytes.size == 32 then return bytes else throw .cipherError
