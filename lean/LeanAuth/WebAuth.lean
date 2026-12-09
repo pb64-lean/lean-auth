@@ -1,5 +1,5 @@
 import LeanAuth.Core
-import LeanAuth.OAuth
+import HaclStar.ConstantTime
 
 /-!
 Reusable web authentication primitives:
@@ -124,14 +124,14 @@ namespace Csrf
 /-- Constant-time comparison of an expected CSRF token against an optional supplied value. -/
 def validateToken (expected : String) (supplied : Option String) : Bool :=
   !expected.isEmpty && match supplied with
-    | some value => LeanAuth.OAuth.constantTimeEqual expected value
+    | some value => HaclStar.ConstantTime.stringEqual expected value
     | none => false
 
 /-- Validate a fixed-width hex double-submit CSRF cookie against a form/header token. -/
 def validateHexToken (expected supplied : String) (hexChars : Nat := 32) : Bool :=
   expected.length == hexChars &&
     expected.toList.all Char.isHexDigit &&
-    LeanAuth.OAuth.constantTimeEqual expected supplied
+    HaclStar.ConstantTime.stringEqual expected supplied
 
 theorem validateToken_eq_true {expected : String} {supplied : Option String}
     (h : validateToken expected supplied = true) :
@@ -141,7 +141,7 @@ theorem validateToken_eq_true {expected : String} {supplied : Option String}
   | none => simp at h
   | some value =>
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    exact ⟨h.1, congrArg some (LeanAuth.OAuth.constantTimeEqual_eq_true h.2).symm⟩
+    exact ⟨h.1, congrArg some ((HaclStar.ConstantTime.stringEqual_iff expected value).mp h.2).symm⟩
 
 end Csrf
 

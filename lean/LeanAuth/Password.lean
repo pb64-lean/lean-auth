@@ -1,10 +1,10 @@
-import LeanAuth.Pbkdf2
-import LeanAuth.OAuth
+import HaclStar.ConstantTime
 import HaclStar.Hex
+import HaclStar.Pbkdf2
 
 /-!
 Versioned PBKDF2-HMAC-SHA256 password hashing and constant-time verification
-backed by `LeanAuth.Pbkdf2` (HACL* SHA-256 / Vale SHA-NI).
+backed by `HaclStar.Pbkdf2` (HACL* SHA-256 / Vale SHA-NI) and `HaclStar.ConstantTime`.
 
 Hash format: `pbkdf2-sha256-<iterations>$<32-hex-salt>$<64-hex-key>`
 where the password input is hex-encoded UTF-8 bytes so arbitrary Unicode and
@@ -42,7 +42,7 @@ private def dummySaltBytes : ByteArray := ByteArray.mk (Array.replicate saltByte
 def deriveHex (saltBytes : ByteArray) (password : String) (iterations : Nat := 600000) :
     Except PasswordError String := do
   let input := HaclStar.Hex.encode password.toUTF8
-  match LeanAuth.Pbkdf2.hmacSha256 input.toUTF8 saltBytes iterations keyBytesLen with
+  match HaclStar.Pbkdf2.hmacSha256 input.toUTF8 saltBytes iterations keyBytesLen with
   | .ok key => return HaclStar.Hex.encode key
   | .error _ => throw .derivationFailed
 
@@ -81,7 +81,7 @@ def verify (storedHash : Option String) (password : String) (policy : Policy := 
     | some parsed => parsed
     | none => (policy.iterations, dummySaltBytes, "")
   let derived ← deriveHex saltBytes password iterations
-  return !expected.isEmpty && LeanAuth.OAuth.constantTimeEqual expected derived
+  return !expected.isEmpty && HaclStar.ConstantTime.stringEqual expected derived
 
 theorem verify_eq_true {storedHash : Option String} {password : String} {policy : Policy}
     (h : verify storedHash password policy = .ok true) :
@@ -117,7 +117,7 @@ theorem verify_eq_true {storedHash : Option String} {password : String} {policy 
         | ok derived =>
           simp only [hder, pure, Except.pure, Except.ok.injEq, Bool.and_eq_true] at h
           rcases h with ⟨hne, hct⟩
-          have heq := LeanAuth.OAuth.constantTimeEqual_eq_true hct
+          have heq := (HaclStar.ConstantTime.stringEqual_iff expected derived).mp hct
           subst heq
           exact ⟨rfl, stored, iterations, saltBytes, expected, rfl, hparse, hne, hder⟩
 

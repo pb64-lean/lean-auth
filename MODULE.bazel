@@ -1,6 +1,5 @@
 """JWT/JWK identity verification and OAuth 2.0 / OIDC client library for Lean."""
 module(name = "lean-auth", version = "0.1.0", compatibility_level = 1)
-bazel_dep(name = "rules_cc", version = "0.2.17")
 bazel_dep(name = "rules_lean", version = "0.1.0")
 archive_override(
     module_name = "rules_lean",
@@ -11,9 +10,9 @@ archive_override(
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
 archive_override(
     module_name = "tls13-lean",
-    integrity = "sha256-rabqbIi12F6qrgmos9zsrxZ4CT6OkzhHTN6v1BHst+A=",
-    strip_prefix = "tls13-lean-dfad9f1dd13405482794aeee8c78382e34ef3879",
-    urls = ["https://github.com/pb64-lean/tls13-lean/archive/dfad9f1dd13405482794aeee8c78382e34ef3879.tar.gz"],
+    integrity = "sha256-W51MS5CuxAfnrD5MTScwGKoklwpFcJyisoI7OgN+cx4=",
+    strip_prefix = "tls13-lean-33bac211d8f437397c5e32fae9fba762b1c76802",
+    urls = ["https://github.com/pb64-lean/tls13-lean/archive/33bac211d8f437397c5e32fae9fba762b1c76802.tar.gz"],
 )
 bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
 archive_override(

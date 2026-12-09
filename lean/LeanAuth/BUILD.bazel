@@ -1,39 +1,16 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_lean//lean:defs.bzl", "lean_library")
 package(default_visibility = ["//visibility:public"])
-cc_library(
-    name = "pbkdf2_shim",
-    srcs = ["c/pbkdf2_shim.c"],
-    copts = [
-        "-std=gnu11",
-        "-O3",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wno-unused-const-variable",
-    ],
-    deps = [
-        "@tls13_lean//HaclStar:hacl_c",
-        "@tls13_lean//HaclStar:lean_runtime_headers",
-    ],
-)
-lean_library(
-    name = "pbkdf2",
-    srcs = ["Pbkdf2.lean"],
-    strip_module_prefix = "lean",
-    deps = [":pbkdf2_shim"],
-)
 lean_library(
     name = "password",
     srcs = ["Password.lean"],
     strip_module_prefix = "lean",
-    deps = [":pbkdf2", ":oauth", "@tls13_lean//HaclStar:haclstar"],
+    deps = ["@tls13_lean//HaclStar:haclstar"],
 )
 lean_library(
     name = "web_auth",
     srcs = ["WebAuth.lean"],
     strip_module_prefix = "lean",
-    deps = [":core", ":oauth"],
+    deps = [":core", "@tls13_lean//HaclStar:haclstar"],
 )
 lean_library(name = "core", srcs = ["Core.lean"], strip_module_prefix = "lean")
 lean_library(

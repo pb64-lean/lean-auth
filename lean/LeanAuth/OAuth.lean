@@ -1,4 +1,5 @@
 import LeanAuth.Provider
+import HaclStar.ConstantTime
 import HaclStar.Sha256
 import HaclStar.Aead
 import Std.Data.HashMap
@@ -27,83 +28,21 @@ deriving BEq, DecidableEq, Repr
 
 instance : ToString OAuthError := ⟨fun error => reprStr error⟩
 
-private theorem or_uint8_eq_zero {x y : UInt8} (h : (x ||| y) = 0) : x = 0 ∧ y = 0 := by
-  have hx : x.toBitVec ||| y.toBitVec = 0#8 := congrArg UInt8.toBitVec h
-  have hbit : ∀ (i : Nat) (hi : i < 8), x.toBitVec[i] = false ∧ y.toBitVec[i] = false := by
-    intro i hi
-    have h0 := congrArg (fun bv : BitVec 8 => bv[i]) hx
-    simp only [BitVec.getElem_or, BitVec.getElem_zero, Bool.or_eq_false_iff] at h0
-    exact h0
-  constructor
-  · apply UInt8.eq_of_toBitVec_eq; ext i hi
-    change x.toBitVec[i] = (0#8)[i]; simp [(hbit i hi).1]
-  · apply UInt8.eq_of_toBitVec_eq; ext i hi
-    change y.toBitVec[i] = (0#8)[i]; simp [(hbit i hi).2]
-
-private theorem xor_uint8_eq_zero {x y : UInt8} (h : (x ^^^ y) = 0) : x = y := by
-  apply UInt8.eq_of_toBitVec_eq
-  have hbv : x.toBitVec ^^^ y.toBitVec = 0#8 := congrArg UInt8.toBitVec h
-  ext i hi
-  have h0 := congrArg (fun bv : BitVec 8 => bv[i]) hbv
-  simp only [BitVec.getElem_xor, BitVec.getElem_zero] at h0
-  cases hx : x.toBitVec[i] <;> cases hy : y.toBitVec[i] <;> simp_all
-
-private def ctFold (a b : ByteArray) : Nat → UInt8 → UInt8
-  | 0, acc => acc
-  | n + 1, acc =>
-    let x := a.data[n]?.getD 0
-    let y := b.data[n]?.getD 0
-    ctFold a b n (acc ||| (x ^^^ y))
-
-private theorem ctFold_eq_zero {a b : ByteArray} (n : Nat) :
-    ∀ {acc : UInt8}, ctFold a b n acc = 0 →
-      acc = 0 ∧ ∀ i, i < n → a.data[i]?.getD 0 = b.data[i]?.getD 0 := by
-  induction n with
-  | zero =>
-    intro acc h
-    exact ⟨h, fun _ hi => False.elim (Nat.not_lt_zero _ hi)⟩
-  | succ n ih =>
-    intro acc h
-    unfold ctFold at h
-    rcases ih h with ⟨hacc, hrest⟩
-    rcases or_uint8_eq_zero hacc with ⟨ha, hxor⟩
-    refine ⟨ha, fun i hi => ?_⟩
-    cases Nat.lt_succ_iff_lt_or_eq.mp hi with
-    | inl hlt => exact hrest i hlt
-    | inr heq => subst heq; exact xor_uint8_eq_zero hxor
-
-/-- Constant-time byte array comparison without early exit. -/
+/-- Constant-time byte array comparison without early exit (backed by `HaclStar.ConstantTime`). -/
 def constantTimeBytesEqual (a b : ByteArray) : Bool :=
-  let lenDiff : UInt8 := if a.size == b.size then 0 else 1
-  ctFold a b (max a.size b.size) lenDiff == 0
+  HaclStar.ConstantTime.bytesEqual a b
 
 theorem constantTimeBytesEqual_eq_true {a b : ByteArray}
-    (h : constantTimeBytesEqual a b = true) : a = b := by
-  unfold constantTimeBytesEqual at h
-  have hz : ctFold a b (max a.size b.size) (if a.size == b.size then 0 else 1) = 0 :=
-    beq_iff_eq.mp h
-  rcases ctFold_eq_zero (max a.size b.size) hz with ⟨hlen, hbytes⟩
-  have hsz : a.size = b.size := by
-    by_cases heq : a.size = b.size
-    · exact heq
-    · simp [heq] at hlen
-  apply ByteArray.ext
-  apply Array.ext
-  · exact hsz
-  · intro i ha hb
-    have hlt : i < max a.size b.size := Nat.lt_of_lt_of_le ha (Nat.le_max_left _ _)
-    have hget := hbytes i hlt
-    simp only [Array.getElem?_eq_getElem ha, Array.getElem?_eq_getElem hb, Option.getD_some] at hget
-    exact hget
+    (h : constantTimeBytesEqual a b = true) : a = b :=
+  (HaclStar.ConstantTime.bytesEqual_iff a b).mp h
 
-/-- Constant-time UTF-8 string comparison without early exit. -/
+/-- Constant-time UTF-8 string comparison without early exit (backed by `HaclStar.ConstantTime`). -/
 def constantTimeEqual (a b : String) : Bool :=
-  constantTimeBytesEqual a.toUTF8 b.toUTF8
+  HaclStar.ConstantTime.stringEqual a b
 
 theorem constantTimeEqual_eq_true {a b : String}
-    (h : constantTimeEqual a b = true) : a = b := by
-  have hb : a.toUTF8 = b.toUTF8 := constantTimeBytesEqual_eq_true h
-  exact String.toByteArray_inj.mp hb
+    (h : constantTimeEqual a b = true) : a = b :=
+  (HaclStar.ConstantTime.stringEqual_iff a b).mp h
 
 private def hexUpper : Array Char :=
   "0123456789ABCDEF".toList.toArray

@@ -1,7 +1,6 @@
 package(default_visibility = ["//visibility:public"])
 alias(name = "lean_auth", actual = "//lean:lean_auth")
 alias(name = "core", actual = "//lean/LeanAuth:core")
-alias(name = "pbkdf2", actual = "//lean/LeanAuth:pbkdf2")
 alias(name = "password", actual = "//lean/LeanAuth:password")
 alias(name = "web_auth", actual = "//lean/LeanAuth:web_auth")
 alias(name = "oauth", actual = "//lean/LeanAuth:oauth")
