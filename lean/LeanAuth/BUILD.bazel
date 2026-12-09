@@ -23,6 +23,18 @@ lean_library(
     strip_module_prefix = "lean",
     deps = [":pbkdf2_shim"],
 )
+lean_library(
+    name = "password",
+    srcs = ["Password.lean"],
+    strip_module_prefix = "lean",
+    deps = [":pbkdf2", ":oauth", "@tls13_lean//HaclStar:haclstar"],
+)
+lean_library(
+    name = "web_auth",
+    srcs = ["WebAuth.lean"],
+    strip_module_prefix = "lean",
+    deps = [":core", ":oauth"],
+)
 lean_library(name = "core", srcs = ["Core.lean"], strip_module_prefix = "lean")
 lean_library(
     name = "provider",
