@@ -1,11 +1,12 @@
 load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_library", "lean_test")
 package(default_visibility = ["//visibility:public"])
-lean_library(name = "lean_auth", srcs = ["LeanAuth.lean"], strip_module_prefix = "lean", deps = ["//lean/LeanAuth:core", "//lean/LeanAuth:verify", "//lean/LeanAuth:provider", "//lean/LeanAuth:oauth"])
+lean_library(name = "lean_auth", srcs = ["LeanAuth.lean"], strip_module_prefix = "lean", deps = ["//lean/LeanAuth:core", "//lean/LeanAuth:verify", "//lean/LeanAuth:provider", "//lean/LeanAuth:oauth", "//lean/LeanAuth:pbkdf2"])
 lean_test(name = "parser_test", srcs = ["Test/Parser.lean"], strip_module_prefix = "lean", deps = ["//lean/LeanAuth:core"], size = "small")
 lean_library(name = "test_fixtures", srcs = ["Test/Fixtures.lean"], strip_module_prefix = "lean", deps = [":lean_auth"], testonly = True)
 lean_test(name = "verify_test", srcs = ["Test/Verify.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")
 lean_test(name = "provider_test", srcs = ["Test/Provider.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")
 lean_test(name = "oauth_test", srcs = ["Test/OAuth.lean"], strip_module_prefix = "lean", deps = [":test_fixtures"], size = "small")
+lean_test(name = "pbkdf2_test", srcs = ["Test/Pbkdf2.lean"], strip_module_prefix = "lean", deps = ["//lean/LeanAuth:pbkdf2", "@tls13_lean//HaclStar:haclstar"], size = "small")
 
 _TLS_FIXTURES = [
     "@tls13_lean//Test:Fixtures/Identity/root.pem",
@@ -35,6 +36,7 @@ lean_assurance_test(
         "LeanAuth.OAuth.constantTimeEqual_eq_true",
         "LeanAuth.OAuth.validateCallback_success",
         "LeanAuth.OAuth.verifyIdToken_success",
+        "LeanAuth.Pbkdf2.hmacSha256_success",
     ],
     principal_theorem_types = {
         "LeanAuth.parseToken_signingInput": "∀ {text : String} {token : LeanAuth.Token}, LeanAuth.parseToken text = Except.ok token → ∃ protectedPart payloadPart signaturePart, text.splitOn \".\" = [protectedPart, payloadPart, signaturePart] ∧ token.signingInput = (protectedPart ++ \".\" ++ payloadPart).toUTF8",
@@ -43,14 +45,18 @@ lean_assurance_test(
         "LeanAuth.OAuth.constantTimeEqual_eq_true": "∀ {a b : String}, LeanAuth.OAuth.constantTimeEqual a b = true → a = b",
         "LeanAuth.OAuth.validateCallback_success": "∀ {tx : LeanAuth.OAuth.AuthTransaction} {params : LeanAuth.OAuth.CallbackParams} {now : Nat} {code : String}, LeanAuth.OAuth.validateCallback tx params now = Except.ok code → now < tx.expiresAt ∧ params.error? = none ∧ params.state? = some tx.state ∧ params.code? = some code ∧ code.isEmpty = false ∧ code.utf8ByteSize ≤ 4096",
         "LeanAuth.OAuth.verifyIdToken_success": "∀ {config : LeanAuth.OAuth.ProviderConfig} {keys : Array LeanAuth.VerificationKey} {now : Nat} {expectedNonce raw : String} {claims : LeanAuth.OAuth.OidcClaims}, LeanAuth.OAuth.verifyIdToken config keys now expectedNonce raw = Except.ok claims → LeanAuth.OAuth.OidcVerificationEvidence config keys now expectedNonce raw claims",
+        "LeanAuth.Pbkdf2.hmacSha256_success": "∀ {password salt out : ByteArray} {iterations dkLen : Nat}, LeanAuth.Pbkdf2.hmacSha256 password salt iterations dkLen = Except.ok out → 0 < iterations ∧ iterations ≤ UInt32.size - 1 ∧ 0 < dkLen ∧ dkLen ≤ LeanAuth.Pbkdf2.maxDerivedKeyLength ∧ password.size ≤ LeanAuth.Pbkdf2.maxPasswordLength ∧ salt.size ≤ LeanAuth.Pbkdf2.maxSaltLength ∧ out.size = dkLen ∧ LeanAuth.Pbkdf2.Native.hmacSha256 password salt (UInt32.ofNat iterations) (UInt32.ofNat dkLen) = out",
     },
     allowed_axioms = ["propext", "Classical.choice", "Quot.sound"],
     expected_unsafe_constants = [],
     expected_partial_definitions = ["LeanAuth.Core.LeanAuth.StrictJson.value"],
-    expected_opaque_constants = [],
+    expected_opaque_constants = ["LeanAuth.Pbkdf2.Native.hmacSha256"],
     expected_implemented_by = {},
-    expected_extern_declarations = {},
+    expected_extern_declarations = {
+        "LeanAuth.Pbkdf2.Native.hmacSha256": "all:standard:lean_auth_pbkdf2_hmac_sha256",
+    },
     expected_native_targets = [
+        "//lean/LeanAuth:pbkdf2_shim",
         "@tls13-lean++_repo_rules+bearssl//:aes_gcm",
         "@tls13-lean++_repo_rules+fiat_crypto//:fiat_nist",
         "@tls13-lean++_repo_rules+hacl//:hacl",
@@ -58,5 +64,5 @@ lean_assurance_test(
         "@tls13-lean+//HaclStar:hacl_shim",
         "@tls13-lean+//HaclStar:lean_runtime_headers",
     ],
-    deps = ["//lean/LeanAuth:oauth"],
+    deps = ["//lean/LeanAuth:oauth", "//lean/LeanAuth:pbkdf2"],
 )
