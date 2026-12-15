@@ -1,6 +1,7 @@
 import LeanAuth.Provider
 import HaclStar.ConstantTime
 import HaclStar.Hex
+import HaclStar.Hkdf
 import HaclStar.Random
 import HaclStar.Sha256
 import HaclStar.Aead
@@ -54,7 +55,7 @@ private def isUnreservedByte (byte : UInt8) : Bool :=
   (65 ≤ n && n ≤ 90) || (97 ≤ n && n ≤ 122) || (48 ≤ n && n ≤ 57) ||
     n == 45 || n == 46 || n == 95 || n == 126
 
-/-- RFC 3986 percent-encoding of a single query or form parameter component. -/
+/-- RFC 3986 percent-encoding of a single URI component. -/
 def percentEncode (value : String) : String := Id.run do
   let bytes := value.toUTF8
   let mut out : Array Char := #[]
@@ -67,10 +68,17 @@ def percentEncode (value : String) : String := Id.run do
       out := out.push hexUpper[byte.toNat % 16]!
   return String.ofList out.toList
 
-/-- Encode key-value pairs as `application/x-www-form-urlencoded` (RFC 3986 safe). -/
-def encodeForm (params : Array (String × String)) : String :=
+/-- Encode one UTF-8 form component per RFC 6749 Appendix B. -/
+def encodeFormComponent (value : String) : String :=
+  (((percentEncode value).replace "%20" "+").replace "%2A" "*").replace "~" "%7E"
+
+private def encodeParams (encode : String → String) (params : Array (String × String)) : String :=
   String.intercalate "&" <| params.toList.map fun (k, v) =>
-    percentEncode k ++ "=" ++ percentEncode v
+    encode k ++ "=" ++ encode v
+
+/-- Encode key-value pairs as `application/x-www-form-urlencoded` (RFC 6749 Appendix B). -/
+def encodeForm (params : Array (String × String)) : String :=
+  encodeParams encodeFormComponent params
 
 /-- PKCE S256 verifier and challenge pair (RFC 7636). -/
 structure Pkce where
@@ -112,6 +120,12 @@ private def isValidRedirectUri (url : String) : Bool :=
      url.startsWith "http://localhost:" || url.startsWith "http://localhost/" ||
      url.startsWith "http://127.0.0.1:" || url.startsWith "http://127.0.0.1/")
 
+/-- RFC 6749 §2.3.1 authentication for clients issued a secret. -/
+inductive ClientAuthMethod where
+  | clientSecretPost
+  | clientSecretBasic
+  deriving BEq
+
 /-- OAuth 2.0 / OpenID Connect client configuration for one fixed provider. -/
 structure ProviderConfig where
   issuer : String
@@ -134,6 +148,10 @@ structure ProviderConfig where
   includeGrantedScopes : Bool := false
   clockSkewSeconds : Nat := 30
   maximumIdTokenLifetimeSeconds : Nat := 86400
+  /-- Additional ID-token audiences trusted alongside the required client ID. -/
+  trustedAudiences : List String := []
+  /-- Applies to exchange, refresh and revocation. An empty secret denotes a public client. -/
+  clientAuthMethod : ClientAuthMethod := .clientSecretPost
 
 namespace ProviderConfig
 
@@ -182,6 +200,8 @@ def validate (config : ProviderConfig) : Except OAuthError Unit := do
   unless isValidRedirectUri config.redirectUri do throw .invalidConfig
   if config.clientId.isEmpty || config.clientId.utf8ByteSize > 512 then throw .invalidConfig
   if config.clientSecret.utf8ByteSize > 1024 then throw .invalidConfig
+  if config.trustedAudiences.any (fun aud => aud.isEmpty || aud.utf8ByteSize > 2048) then
+    throw .invalidConfig
   if config.scopes.isEmpty || config.scopes.size > 32 ||
       config.scopes.any (fun s => s.isEmpty || s.utf8ByteSize > 256 || !isAsciiNoControl s) then
     throw .invalidConfig
@@ -265,7 +285,7 @@ def buildAuthorizationUrl (config : ProviderConfig) (tx : AuthTransaction)
     if !hint.isEmpty && hint.utf8ByteSize ≤ 254 && isAsciiNoControl hint then
       params := params.push ("login_hint", hint)
   let separator := if config.authorizationEndpoint.contains '?' then "&" else "?"
-  return config.authorizationEndpoint ++ separator ++ encodeForm params
+  return config.authorizationEndpoint ++ separator ++ encodeParams percentEncode params
 
 /-- Create a fresh authorization transaction (CSPRNG `state`, `nonce`, PKCE `S256`) and its redirect URL. -/
 def startAuthorization (config : ProviderConfig)
@@ -372,39 +392,47 @@ theorem validateCallback_success {tx : AuthTransaction} {params : CallbackParams
                 by cases hc : c.isEmpty <;> simp_all,
                 of_decide_eq_true hbound⟩
 
+private def ProviderConfig.usesBasic (config : ProviderConfig) : Bool :=
+  !config.clientSecret.isEmpty && config.clientAuthMethod == .clientSecretBasic
+
+-- A request uses exactly one authentication method. Public clients identify
+-- themselves by client_id and never send an empty password.
+private def clientForm (config : ProviderConfig) (fields : Array (String × String)) : String :=
+  if config.usesBasic then encodeForm fields else
+  let fields := fields.push ("client_id", config.clientId)
+  encodeForm (if config.clientSecret.isEmpty then fields else fields.push ("client_secret", config.clientSecret))
+
 /-- Build the `application/x-www-form-urlencoded` body for `grant_type=authorization_code`. -/
 def buildCodeExchangeBody (config : ProviderConfig) (code codeVerifier : String) : String :=
-  let base : Array (String × String) := #[
+  clientForm config #[
     ("grant_type", "authorization_code"),
     ("code", code),
     ("redirect_uri", config.redirectUri),
-    ("client_id", config.clientId),
     ("code_verifier", codeVerifier)
   ]
-  let params := if config.clientSecret.isEmpty then base else base.push ("client_secret", config.clientSecret)
-  encodeForm params
 
 /-- Build the `application/x-www-form-urlencoded` body for `grant_type=refresh_token`. -/
 def buildRefreshBody (config : ProviderConfig) (refreshToken : String)
     (scopes? : Option (Array String) := none) : String :=
   let base : Array (String × String) := #[
     ("grant_type", "refresh_token"),
-    ("refresh_token", refreshToken),
-    ("client_id", config.clientId)
+    ("refresh_token", refreshToken)
   ]
-  let params := if config.clientSecret.isEmpty then base else base.push ("client_secret", config.clientSecret)
-  let params := match scopes? with
-    | some scopes => if scopes.isEmpty then params else params.push ("scope", String.intercalate " " scopes.toList)
-    | none => params
-  encodeForm params
+  clientForm config <| match scopes? with
+    | some scopes => if scopes.isEmpty then base else base.push ("scope", String.intercalate " " scopes.toList)
+    | none => base
 
-/-- Build the `application/x-www-form-urlencoded` body for RFC 7009 token revocation. -/
-def buildRevokeBody (token : String) (tokenTypeHint? : Option String := none) : String :=
+/-- Build the RFC 7009 revocation form. Supplying the client configuration
+applies the same credential policy as code exchange and refresh. -/
+def buildRevokeBody (token : String) (tokenTypeHint? : Option String := none)
+    (config? : Option ProviderConfig := none) : String :=
   let base : Array (String × String) := #[("token", token)]
   let params := match tokenTypeHint? with
     | some hint => base.push ("token_type_hint", hint)
     | none => base
-  encodeForm params
+  match config? with
+  | some config => clientForm config params
+  | none => encodeForm params
 
 /-- Parsed OAuth 2.0 token response (RFC 6749 §5.1). Intentionally has no `Repr`/`ToString`
 to prevent accidental secret leakage in logs. -/
@@ -475,6 +503,9 @@ def verifyIdTokenClaims (config : ProviderConfig) (expectedNonce : String)
   let azp? ← optionalString identity.claims "azp" |>.mapError (fun _ => OAuthError.azpMismatch)
   requireOAuth (azp?.all (· == config.clientId)) .azpMismatch
   requireOAuth (identity.audience.size ≤ 1 || azp? == some config.clientId) .azpMismatch
+  requireOAuth (identity.audience.contains config.clientId &&
+    identity.audience.all (fun aud => aud == config.clientId || config.trustedAudiences.contains aud))
+    (.invalidIdToken .audienceMismatch)
   let hd? ← optionalString identity.claims "hd" |>.mapError (fun _ => OAuthError.hostedDomainMismatch)
   requireOAuth (config.hostedDomain?.all (fun requiredHd => hd? == some requiredHd)) .hostedDomainMismatch
   let email? ← optionalString identity.claims "email" |>.mapError (fun _ => OAuthError.invalidResponse)
@@ -494,15 +525,15 @@ def verifyIdTokenClaims (config : ProviderConfig) (expectedNonce : String)
     authorizedParty? := azp?
   }
 
-/-- Verify an OIDC ID token's signature, standard JWT claims, nonce, `azp`, and optional `hd`. -/
+/-- Verify an ID token's signature, JWT claims, nonce, trusted audiences, `azp` and optional `hd`. -/
 def verifyIdToken (config : ProviderConfig) (keys : Array VerificationKey) (now : Nat)
     (expectedNonce : String) (idToken : String) : Except OAuthError OidcClaims := do
   let identity ← LeanAuth.verify config.idTokenPolicy keys now idToken
     |>.mapError OAuthError.invalidIdToken
   verifyIdTokenClaims config expectedNonce identity
 
-/-- OIDC ID-token verification evidence: chains `LeanAuth.verify` with OIDC Core §3.1.3.7
-`nonce`, `azp`, and optional `hd` enforcement. -/
+/-- OIDC ID-token verification evidence combines `LeanAuth.verify` with OIDC Core §3.1.3.7
+nonce, audience, authorized-party and optional hosted-domain checks. -/
 structure OidcVerificationEvidence (config : ProviderConfig) (keys : Array VerificationKey)
     (now : Nat) (expectedNonce : String) (raw : String) (claims : OidcClaims) : Prop where
   jwtVerified : LeanAuth.verify config.idTokenPolicy keys now raw = .ok claims.identity
@@ -512,6 +543,8 @@ structure OidcVerificationEvidence (config : ProviderConfig) (keys : Array Verif
   nonceMatches : claims.nonce = expectedNonce
   azpMatches : ∀ azp, claims.authorizedParty? = some azp → azp = config.clientId
   multiAudienceAzp : claims.identity.audience.size > 1 → claims.authorizedParty? = some config.clientId
+  clientAudience : config.clientId ∈ claims.identity.audience
+  trustedAudiences : ∀ aud ∈ claims.identity.audience, aud = config.clientId ∨ aud ∈ config.trustedAudiences
   hostedDomainMatches : ∀ hd, config.hostedDomain? = some hd → claims.hostedDomain? = some hd
 
 private theorem verifyIdTokenClaims_success {config : ProviderConfig} {expectedNonce : String}
@@ -525,10 +558,12 @@ private theorem verifyIdTokenClaims_success {config : ProviderConfig} {expectedN
     claims.nonce = expectedNonce ∧
     (∀ azp, claims.authorizedParty? = some azp → azp = config.clientId) ∧
     (identity.audience.size > 1 → claims.authorizedParty? = some config.clientId) ∧
+    config.clientId ∈ identity.audience ∧
+    (∀ aud ∈ identity.audience, aud = config.clientId ∨ aud ∈ config.trustedAudiences) ∧
     (∀ hd, config.hostedDomain? = some hd → claims.hostedDomain? = some hd) := by
   unfold verifyIdTokenClaims at success
   simp only [bind_oauth_success, requireOAuth_success, exists_const, pure, Except.pure, Except.ok.injEq] at success
-  rcases success with ⟨_, nonce, hnonceRead, hnonceCt, azp?, _, hazpAll, hmulti, hd?, _, hhdAll,
+  rcases success with ⟨_, nonce, hnonceRead, hnonceCt, azp?, _, hazpAll, hmulti, haud, hd?, _, hhdAll,
     email?, _, ev?, _, name?, _, pic?, _, hret⟩
   subst hret
   have hnonceStr : stringField identity.claims "nonce" = .ok nonce := by
@@ -536,7 +571,9 @@ private theorem verifyIdTokenClaims_success {config : ProviderConfig} {expectedN
     | error _ => simp [h, Except.mapError] at hnonceRead
     | ok v => simpa only [h, Except.mapError, Except.ok.injEq] using hnonceRead
   have hnonceEq : nonce = expectedNonce := (constantTimeEqual_eq_true hnonceCt).symm
-  refine ⟨rfl, hiss, rfl, hnonceStr, hnonceEq, ?_, ?_, ?_⟩
+  simp only [Bool.and_eq_true, Array.contains_iff_mem, Array.all_eq_true_iff_forall_mem, Bool.or_eq_true,
+    beq_iff_eq, List.contains_iff_mem] at haud
+  refine ⟨rfl, hiss, rfl, hnonceStr, hnonceEq, ?_, ?_, haud.1, haud.2, ?_⟩
   · intro azp hazp
     subst hazp
     simpa [Option.all, beq_iff_eq] using hazpAll
@@ -561,13 +598,13 @@ theorem verifyIdToken_success {config : ProviderConfig} {keys : Array Verificati
   rcases verify_success hjwt with ⟨_, _, _, _, _, _, _, hev⟩
   have hiss : identity.issuer = config.issuer := hev.identityPolicy.issuer
   rcases verifyIdTokenClaims_success hiss hclaims with
-    ⟨hid, hiss', hsub, hnc, hneq, hazp, hmulti, hhd⟩
-  rw [← hid] at hjwt hsub hnc hmulti
-  exact ⟨hjwt, hiss', hsub, hnc, hneq, hazp, hmulti, hhd⟩
+    ⟨hid, hiss', hsub, hnc, hneq, hazp, hmulti, hclient, htrusted, hhd⟩
+  rw [← hid] at hjwt hsub hnc hmulti hclient htrusted
+  exact ⟨hjwt, hiss', hsub, hnc, hneq, hazp, hmulti, hclient, htrusted, hhd⟩
 
 /-! Authenticated encryption for OAuth tokens at rest (ChaCha20-Poly1305, RFC 8439).
-Ciphertexts bind AAD (such as issuer + subject + user ID) and serialize as
-`v1.<base64url-nonce>.<base64url-ciphertext-and-tag>`. -/
+New envelopes use `v2.<base64url-salt>.<base64url-ciphertext-and-tag>`.
+Use a uniformly random 32-byte master key dedicated to TokenCipher. -/
 namespace TokenCipher
 
 /-- Parse a 32-byte encryption key from 64 hex characters or canonical 43-char base64url. -/
@@ -581,24 +618,42 @@ def parseKey (raw : String) : Except OAuthError ByteArray := do
       if bytes.size == 32 then return bytes else throw .cipherError
   | .error _ => throw .cipherError
 
-/-- Encrypt `plaintext` under 32-byte `key` with authenticated `aad` and a fresh 96-bit CSPRNG nonce. -/
+/-- The random master key is already a PRK (RFC 5869 §3.3). Each 256-bit salt
+selects a one-message key, so the AEAD nonce can be fixed (RFC 8439 §2.6). -/
+private def messageKey (masterKey salt : ByteArray) : Except OAuthError ByteArray := do
+  if salt.size != 32 then throw .cipherError
+  let info := "lean-auth/TokenCipher/v2/ChaCha20-Poly1305".toUTF8 ++ salt
+  let key := HaclStar.Hkdf.expandSha256 masterKey info 32
+  if key.size != 32 then throw .cipherError
+  return key
+
+private def zeroNonce : ByteArray := ⟨Array.replicate 12 0⟩
+
+/-- Encrypt under a fresh per-envelope key, authenticating the caller's `aad`. -/
 def encrypt (key aad : ByteArray) (plaintext : String) : IO (Except OAuthError String) := do
   if key.size != 32 || plaintext.utf8ByteSize > 65536 then return .error .cipherError
-  let nonce ← HaclStar.Random.bytes 12
-  if nonce.size != 12 then return .error .cipherError
-  let ct := HaclStar.ChaCha20Poly1305.encrypt key nonce aad plaintext.toUTF8
-  if ct.size < 16 then return .error .cipherError
-  return .ok ("v1." ++ Base64Url.encode nonce ++ "." ++ Base64Url.encode ct)
+  let salt ← HaclStar.Random.bytes 32
+  let .ok subkey := messageKey key salt | return .error .cipherError
+  let ct := HaclStar.ChaCha20Poly1305.encrypt subkey zeroNonce aad plaintext.toUTF8
+  if ct.size != plaintext.utf8ByteSize + 16 then return .error .cipherError
+  return .ok ("v2." ++ Base64Url.encode salt ++ "." ++ Base64Url.encode ct)
 
-/-- Decrypt and authenticate an envelope produced by `encrypt`, verifying `aad`. -/
+/-- Authenticate and decrypt a v2 envelope or a legacy v1 envelope under its original key. -/
 def decrypt (key aad : ByteArray) (envelope : String) : Except OAuthError String := do
   if key.size != 32 || envelope.utf8ByteSize > 131072 then throw .cipherError
-  let ["v1", nonceEnc, ctEnc] := envelope.splitOn "." | throw .cipherError
-  let nonce ← Base64Url.decode nonceEnc 12 |>.mapError (fun _ => OAuthError.cipherError)
-  if nonce.size != 12 then throw .cipherError
+  let [version, parameter, ctEnc] := envelope.splitOn "." | throw .cipherError
+  let (aeadKey, nonce) ← match version with
+    | "v2" => do
+      let salt ← Base64Url.decode parameter 32 |>.mapError (fun _ => OAuthError.cipherError)
+      pure (← messageKey key salt, zeroNonce)
+    | "v1" => do
+      let nonce ← Base64Url.decode parameter 12 |>.mapError (fun _ => OAuthError.cipherError)
+      if nonce.size != 12 then throw .cipherError
+      pure (key, nonce)
+    | _ => throw .cipherError
   let ct ← Base64Url.decode ctEnc 65552 |>.mapError (fun _ => OAuthError.cipherError)
   if ct.size < 16 then throw .cipherError
-  let some plainBytes := HaclStar.ChaCha20Poly1305.decrypt key nonce aad ct | throw .cipherError
+  let some plainBytes := HaclStar.ChaCha20Poly1305.decrypt aeadKey nonce aad ct | throw .cipherError
   let some text := String.fromUTF8? plainBytes | throw .cipherError
   return text
 
@@ -608,6 +663,10 @@ end TokenCipher
 structure OAuthTransport where
   /-- `postForm url formBody` returns `(httpStatus, responseBody)`. -/
   postForm : String → String → IO (Except OAuthError (Nat × String))
+  /-- `postFormBasic url formBody clientId clientSecret` uses HTTP Basic.
+  A transport without Basic support fails closed when this method is selected. -/
+  postFormBasic : String → String → String → String → IO (Except OAuthError (Nat × String)) :=
+    fun _ _ _ _ => pure (.error .invalidConfig)
 
 /-- Transport-independent OAuth 2.0 / OIDC client combining PKCE code exchange,
 coalesced JWKS ID-token verification, token refresh, and token revocation. -/
@@ -618,6 +677,11 @@ structure OAuthClient where
   nowSeconds : IO Nat := unixSeconds
 
 namespace OAuthClient
+
+private def post (client : OAuthClient) (url body : String) : IO (Except OAuthError (Nat × String)) :=
+  if client.config.usesBasic then
+    client.transport.postFormBasic url body client.config.clientId client.config.clientSecret
+  else client.transport.postForm url body
 
 def startAuthorization (client : OAuthClient)
     (ttlSeconds : Nat := 600)
@@ -638,7 +702,7 @@ def completeAuthorization (client : OAuthClient) (tx : AuthTransaction)
     | .error err => return .error err
     | .ok code => pure code
   let formBody := buildCodeExchangeBody client.config code tx.codeVerifier
-  let (status, respBody) ← match ← client.transport.postForm client.config.tokenEndpoint formBody with
+  let (status, respBody) ← match ← client.post client.config.tokenEndpoint formBody with
     | .error err => return .error err
     | .ok pair => pure pair
   if status != 200 then return .error .providerError
@@ -660,7 +724,7 @@ def refreshToken (client : OAuthClient) (currentRefreshToken : String)
   if currentRefreshToken.isEmpty then return .error .invalidConfig
   let now ← client.nowSeconds
   let formBody := buildRefreshBody client.config currentRefreshToken scopes?
-  let (status, respBody) ← match ← client.transport.postForm client.config.tokenEndpoint formBody with
+  let (status, respBody) ← match ← client.post client.config.tokenEndpoint formBody with
     | .error err => return .error err
     | .ok pair => pure pair
   if status != 200 then return .error .providerError
@@ -674,8 +738,8 @@ def revokeToken (client : OAuthClient) (token : String)
     (tokenTypeHint? : Option String := none) : IO (Except OAuthError Unit) := do
   let some revokeUrl := client.config.revocationEndpoint? | return .error .invalidConfig
   if token.isEmpty then return .error .invalidConfig
-  let formBody := buildRevokeBody token tokenTypeHint?
-  match ← client.transport.postForm revokeUrl formBody with
+  let formBody := buildRevokeBody token tokenTypeHint? (some client.config)
+  match ← client.post revokeUrl formBody with
   | .error err => return .error err
   | .ok (status, _) =>
       if status == 200 then return .ok () else return .error .providerError

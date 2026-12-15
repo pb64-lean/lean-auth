@@ -13,6 +13,19 @@ private def isOkEq [BEq α] (res : Except ε α) (expected : α) : Bool :=
 private def isErrEq [BEq ε] (res : Except ε α) (expected : ε) : Bool :=
   match res with | .error e => e == expected | .ok _ => false
 
+-- Check the fallback computation by definitional equality. A test of just its
+-- final Boolean would also pass if the comparison were short-circuited.
+example (stored : Option String) (password : String) (policy : Password.Policy)
+    (valid : policy.valid password = true) (missing : stored.bind Password.parseHash = none) :
+    Password.verify stored password policy = (do
+      unless policy.iterations > 0 && policy.iterations ≤ Password.maxVerifyIterations do
+        throw .derivationFailed
+      let derived ← Password.deriveHex ⟨Array.replicate 16 0⟩ password policy.iterations
+      return HaclStar.ConstantTime.stringEqual (String.ofList (List.replicate 64 '0')) derived && false) := by
+  unfold Password.verify
+  simp only [valid, missing, ↓reduceIte]
+  rfl
+
 def main : IO Unit := do
   -- 1. Password hashing & constant-time verification
   let .ok hashed ← Password.hash "correct horse battery staple"
@@ -31,6 +44,29 @@ def main : IO Unit := do
   let legacyHash := "pbkdf2-sha256-600000$0123456789abcdef0123456789abcdef$411a6c56295b2dd411fd7f8f5497fec302ab094a7c58eaaad1723e726920bc35"
   ensure (isOkEq (Password.verify (some legacyHash) "alice-password-123") true) "legacy OpenSSL hash verifies"
   ensure (isOkEq (Password.verify (some legacyHash) "alice-password-124") false) "legacy OpenSSL hash rejects wrong pw"
+
+  -- A valid record with the dummy salt must authenticate only when present.
+  let policy : Password.Policy := { iterations := 101 }
+  let password := "same-salt-password"
+  let salt : ByteArray := ⟨Array.replicate 16 0⟩
+  let .ok digest := Password.deriveHex salt password policy.iterations
+    | throw (IO.userError "dummy-salt fixture derivation failed")
+  let record := s!"pbkdf2-sha256-{policy.iterations}${HaclStar.Hex.encode salt}${digest}"
+  let longest := record.replace "-101$" "-10000000$"
+  ensure (Password.parseHash longest).isSome "maximum iteration field fits the record bound"
+  let oversized := record.replace "-101$" "-000000101$"
+  ensure (Password.parseHash oversized).isNone "oversized iteration field rejected before derivation"
+  ensure (isOkEq (Password.verify (some record) password policy) true) "valid record using dummy salt"
+  ensure (isOkEq (Password.verify (some record) password { policy with iterations := 102 }) true)
+    "historical iteration count preserved"
+  for missing in #[none, some (record ++ "x"), some ("invalid-" ++ record), some oversized] do
+    ensure (isOkEq (Password.verify missing password policy) false) "dummy record cannot authenticate"
+  for iterations in #[0, Password.maxVerifyIterations + 1] do
+    let invalid := { policy with iterations }
+    ensure (isErrEq (← Password.hash password invalid) .derivationFailed) "invalid hashing cost"
+    for stored in #[none, some oversized, some record] do
+      ensure (isErrEq (Password.verify stored password invalid) .derivationFailed)
+        "invalid verification cost rejected regardless of record"
 
   -- 2. Standard RFC 4648 Base64
   ensure (Base64.encode "".toUTF8 == "") "base64 empty"

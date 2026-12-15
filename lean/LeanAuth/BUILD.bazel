@@ -35,5 +35,5 @@ lean_library(
     name = "oauth_http",
     srcs = ["OAuth/Http.lean"],
     strip_module_prefix = "lean",
-    deps = [":oauth", "@http_lean//:transport"],
+    deps = [":oauth", ":web_auth", "@http_lean//:transport"],
 )

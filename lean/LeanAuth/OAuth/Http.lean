@@ -1,4 +1,5 @@
 import LeanAuth.OAuth
+import LeanAuth.WebAuth
 import HttpLean.Transport
 
 namespace LeanAuth.OAuth.Http
@@ -27,28 +28,36 @@ def jwksFetcher (http : HttpLean.Client) (url : String) : Except Error FetchJwks
           return .ok text
     catch _ => return .error .unavailable
 
-/-- Bounded HTTPS form-POST transport for OAuth 2.0 token and revocation endpoints. -/
-def formTransport (http : HttpLean.Client) : OAuthTransport := {
-  postForm := fun url formBody => do
+-- RFC 6749 §2.3.1 encodes the two credentials separately before Basic encoding.
+private def basicAuthorization (clientId secret : String) : String :=
+  "Basic " ++ Base64.encode (encodeFormComponent clientId ++ ":" ++ encodeFormComponent secret).toUTF8
+
+/-- Bounded HTTPS form-POST transport for OAuth 2.0 token and revocation endpoints.
+An undecodable 200 body is returned as empty. Revocation uses only the status
+(RFC 7009 §2.2), while token exchange and refresh require valid JSON. -/
+def formTransport (http : HttpLean.Client) : OAuthTransport :=
+  let post (url formBody : String) (auth? : Option String) : IO (Except OAuthError (Nat × String)) := do
     let .ok uri := HttpLean.Url.parseInitial url | return .error .invalidConfig
     if uri.scheme != .https || url.utf8ByteSize > 2048 then return .error .invalidConfig
+    let headers := #[("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")]
     try
       match ← http.send {
         method := "POST"
         url
-        headers := #[
-          ("content-type", "application/x-www-form-urlencoded"),
-          ("accept", "application/json")
-        ]
+        headers := match auth? with
+          | some value => headers.push ("authorization", value)
+          | none => headers
         body := formBody.toUTF8
       } with
       | .error _ => return .error .transportError
       | .ok response =>
           if response.body.size > 65536 then return .error .invalidResponse
-          let some text := String.fromUTF8? response.body | return .error .invalidResponse
+          let some text := String.fromUTF8? response.body
+            | if response.status == 200 then return .ok (200, "") else return .error .invalidResponse
           return .ok (response.status, text)
     catch _ => return .error .transportError
-}
+  { postForm := fun url body => post url body none
+    postFormBasic := fun url body id secret => post url body (some (basicAuthorization id secret)) }
 
 /-- Construct a production OAuth 2.0 / OIDC client backed by `HttpLean.Transport`
 (TLS 1.3 with certificate/hostname verification, redirects disabled, 64 KiB body

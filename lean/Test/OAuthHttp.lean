@@ -28,9 +28,16 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
   let issuer := s!"https://localhost:{port}"
   let expectedNonce ← Std.Mutex.new ""
   let expectedVerifier ← Std.Mutex.new ""
+  let revocations ← Std.Mutex.new (#[] : Array String)
   let now ← LeanAuth.unixSeconds
+  -- Independent URLSearchParams and standard Base64 encoding of the test credentials.
+  let clientId := "lip:web+1"
+  let basic := "Basic bGlwJTNBd2ViJTJCMTpwJTNBYXMlMkJzKyUyNiUyNSUzRCU3RSo="
 
   let application : HttpLean.Server.Application := { handle := fun incoming => do
+    let auth := (incoming.headers.filter (fun h => h.1.toLower == "authorization")).map Prod.snd
+    if incoming.path != #["token"] && incoming.path != #["revoke"] then
+      check auth.isEmpty "client credentials confined to authenticated POSTs"
     if incoming.path == #[".well-known", "openid-configuration"] then
       let doc := json [
         ("issuer", .str issuer),
@@ -46,12 +53,15 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
       let .ok bodyBytes ← HttpLean.Server.readBody incoming 65536
         | return { status := 400, body := ByteArray.empty }
       let bodyText := (String.fromUTF8? bodyBytes).getD ""
+      check (auth == #[basic] && (extractFormField bodyText "client_id").isNone &&
+        (extractFormField bodyText "client_secret").isNone) "token request authenticates only with Basic"
       if extractFormField bodyText "grant_type" == some "authorization_code" then
+        check (extractFormField bodyText "code" == some "a+b%2B%7E*") "RFC 6749 Appendix B POST encoding"
         let expV ← expectedVerifier.atomically get
         check (extractFormField bodyText "code_verifier" == some expV) "HTTPS token exchange verifier matches"
         let nonce ← expectedNonce.atomically get
         let payload := json [
-          ("iss", .str issuer), ("sub", .str "oidc-user-99"), ("aud", .str "lip-web"),
+          ("iss", .str issuer), ("sub", .str "oidc-user-99"), ("aud", .str clientId),
           ("iat", Lean.toJson now), ("exp", Lean.toJson (now + 600)), ("nonce", .str nonce),
           ("email", .str "bob@softshell.ai"), ("email_verified", .bool true), ("name", .str "Bob")
         ]
@@ -62,6 +72,8 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
         ]
         return { status := 200, headers := #[("content-type", "application/json")], body := resp.compress.toUTF8 }
       else if extractFormField bodyText "grant_type" == some "refresh_token" then
+        if extractFormField bodyText "refresh_token" == some "bad-utf8" then
+          return { status := 200, body := ⟨#[0xff]⟩ }
         check (extractFormField bodyText "refresh_token" == some "live-rt-1") "HTTPS refresh token matches"
         let resp := json [
           ("access_token", .str "live-at-2"), ("token_type", .str "Bearer"),
@@ -71,7 +83,18 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
       else
         return { status := 400, body := "{\"error\":\"invalid_grant\"}".toUTF8 }
     else if incoming.path == #["revoke"] then
-      return { status := 200, body := ByteArray.empty }
+      let .ok bytes ← HttpLean.Server.readBody incoming 65536
+        | return { status := 400, body := ByteArray.empty }
+      check (incoming.method == "POST" && incoming.target == "/revoke") "revocation uses fixed POST URL"
+      if bytes == "token=live-rt-1&token_type_hint=refresh_token".toUTF8 then
+        check (auth == #[basic]) "confidential revocation requires exactly one Basic header"
+        revocations.atomically (modify (·.push "basic"))
+      else
+        check (auth.isEmpty && bytes == "token=live-at-2&client_id=lip%3Aweb%2B1".toUTF8)
+          "public revocation identifies the client without a secret or Authorization header"
+        revocations.atomically (modify (·.push "public"))
+      -- RFC 7009 §2.2 makes the success body irrelevant, even when it isn't UTF-8.
+      return { status := 200, body := ⟨#[0xff]⟩ }
     else
       return { status := 404, body := ByteArray.empty }
   }
@@ -98,9 +121,10 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
   check (doc.tokenEndpoint == s!"{issuer}/token" && doc.jwksUri == s!"{issuer}/jwks") "OIDC discovery endpoints"
 
   -- 2. Test full managed OAuth client over real TLS 1.3 (token exchange + JWKS + refresh + revoke)
-  let .ok cfg := doc.toProviderConfig "lip-web" "lip-secret"
+  let .ok cfg := doc.toProviderConfig clientId "p:as+s &%=~*"
       "https://lean.softshell.ai/auth/google/callback" (algorithms := #[.ed25519])
     | throw (IO.userError "ProviderConfig from discovery")
+  let cfg := { cfg with clientAuthMethod := .clientSecretBasic }
   let managed ← LeanAuth.OAuth.Http.create cfg { trustAnchorsPEM := some root }
   try
     let .ok (tx, _) ← managed.client.startAuthorization
@@ -109,14 +133,20 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
     expectedVerifier.atomically (set tx.codeVerifier)
     -- HttpLean pools one keep-alive connection to `issuer`, so token + jwks + refresh + revoke reuse it!
     let oauthServer ← acceptOne
-    let .ok (tokens, claims) ← managed.client.completeAuthorization tx { code? := some "live-code", state? := some tx.state }
+    let .ok (tokens, claims) ← managed.client.completeAuthorization tx { code? := some "a b+~*", state? := some tx.state }
       | throw (IO.userError "HTTPS completeAuthorization failed")
     check (tokens.accessToken == "live-at-1" && claims.subject == "oidc-user-99" &&
       claims.email? == some "bob@softshell.ai" && claims.emailVerified) "HTTPS OIDC login verified"
     let .ok refreshed ← managed.client.refreshToken "live-rt-1"
       | throw (IO.userError "HTTPS refreshToken failed")
     check (refreshed.accessToken == "live-at-2" && refreshed.refreshToken? == some "live-rt-1") "HTTPS refresh verified"
-    check ((← managed.client.revokeToken "live-rt-1" (some "refresh_token")).isOk) "HTTPS revoke verified"
+    let .error .invalidResponse ← managed.client.refreshToken "bad-utf8"
+      | throw (IO.userError "token endpoint must reject invalid UTF-8")
+    check ((← managed.client.revokeToken "live-rt-1" (some "refresh_token")).isOk)
+      "HTTPS revocation ignores invalid UTF-8 on success"
+    let publicClient := { managed.client with config := { cfg with clientSecret := "" } }
+    check ((← publicClient.revokeToken "live-at-2").isOk) "public HTTPS revoke verified"
+    check ((← revocations.atomically get) == #["basic", "public"]) "server received both revocations exactly once"
     managed.close
     (Async.ofAsyncTask oauthServer).block
   catch err =>

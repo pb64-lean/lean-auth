@@ -18,14 +18,22 @@ def authenticate (publicJwks credential : String) (now : Nat) := do
 
 ## Supported profile
 
-Compact signed JWTs using RS256 (RSA 2048–4096), ES256 (P-256) and fully-specified
+Compact signed JWTs using RS256 (RSA 2048–8192), ES256 (P-256) and fully-specified
 Ed25519. Legacy `EdDSA` requires both an explicitly bound JWK and policy opt-in.
 HACL* verifies ECDSA and Ed25519 signatures. `TLS13.X509.RSA.verify` enforces
 canonical PKCS#1 v1.5 SHA-256 padding. Original compact signing bytes are preserved.
 
+Both JWKS admission and `verifyJwsSignature` check the public key before use.
+P-256 requires a finite point on the curve with in-range coordinates.
+Ed25519 requires a canonical encoding that decodes to a curve point and
+rejects the identity and all other points of order dividing eight.
+
 Password salts, PKCE verifiers, OAuth state, OIDC nonces and token encryption
-nonces use the OS CSPRNG through `HaclStar.Random`. Entropy failures propagate
-as I/O errors.
+salts use the OS CSPRNG through `HaclStar.Random`. Entropy failures propagate
+as I/O errors. For policy-valid passwords, missing and malformed hashes run
+PBKDF2 at the configured cost and the same full-width constant-time comparison
+as valid records. Historical hashes retain their recorded iteration counts,
+which can affect timing. Rehash them after successful authentication.
 
 Every policy fixes issuer, audience, algorithms and token purpose (`at+jwt` by
 default). `iss`, nonempty `sub`, `aud`, integral `iat` and `exp` are mandatory;
@@ -88,14 +96,28 @@ transport-independent OAuth 2.0 / OIDC client layer:
   (`validateCallback`, proven by `validateCallback_success`), and GCP Web Client
   JSON / Google preset support (`ProviderConfig.google`,
   `ProviderConfig.parseGoogleClientJson`).
-- **OIDC ID-token verification**: `verifyIdToken` chains `LeanAuth.verify`
+- **OIDC ID-token verification** uses `verifyIdToken` to combine `LeanAuth.verify`
   (with `typ: "JWT"` or omitted `typ` and optional `parseJwksFiltered` for
-  public OIDC JWKS sets) with OIDC Core §3.1.3.7 `nonce`, `azp`, and optional
-  `hd` checks, backed by `verifyIdToken_success` in `//lean:verification_assurance`.
-- **Token lifecycle & at-rest encryption**: `authorization_code` exchange,
-  `refresh_token` grant with coalesced per-grant refresh (`RefreshManager`),
-  RFC 7009 revocation, and ChaCha20-Poly1305 AEAD envelope encryption
-  (`TokenCipher`) bound to caller-supplied AAD.
+  public OIDC JWKS sets) with nonce, audience, authorized-party and optional
+  hosted-domain checks. The client ID must occur in `aud`. Every other audience
+  must appear in `ProviderConfig.trustedAudiences` (empty by default). Multiple
+  audiences require `azp`, which must equal the client ID whenever present.
+  `verifyIdToken_success` proves these checks in `//lean:verification_assurance`.
+- **Client authentication** uses the same method for code exchange, refresh
+  and RFC 7009 revocation. The default `.clientSecretPost` sends credentials
+  in the HTTPS form body for providers supporting that method. Select
+  `clientAuthMethod := .clientSecretBasic` for HTTP Basic. Custom transports
+  must implement `postFormBasic` to use it. An empty secret selects public
+  client behavior and sends only the client ID for identification.
+  `RefreshManager` coalesces concurrent refreshes per grant.
+- **Token encryption at rest** uses a dedicated, uniformly random 32-byte
+  master key. `TokenCipher.encrypt` writes `v2.<salt>.<ciphertext-and-tag>`
+  with unpadded base64url fields. HKDF-Expand-SHA256 derives a 32-byte key
+  using the master key as PRK and the UTF-8 label
+  `lean-auth/TokenCipher/v2/ChaCha20-Poly1305` followed by a fresh 32-byte salt
+  as info. Each derived key encrypts one message with ChaCha20-Poly1305,
+  a 12-byte zero nonce and caller-supplied AAD. `decrypt` also accepts existing
+  v1 envelopes. Re-encrypt them on the next write.
 - **Managed HTTPS transport (`//:oauth_http`, `LeanAuth.OAuth.Http`)**: wires
   `OAuthClient` and OIDC Discovery (`/.well-known/openid-configuration`) to
   `HttpLean.Transport` (TLS 1.3 via `tls13-lean`, redirects disabled, 64 KiB

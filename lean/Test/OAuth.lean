@@ -1,3 +1,4 @@
+import HaclStar.Hmac
 import Test.Fixtures
 
 open LeanAuth LeanAuth.OAuth Test.Fixtures Lean
@@ -40,6 +41,8 @@ def main : IO Unit := do
     "https://lean.softshell.ai/auth/google/callback"
     (accessType? := some "offline") (prompt? := some "select_account") (includeGrantedScopes := true)
   check googleCfg.validate.isOk "Google preset validates"
+  check (rejected { googleCfg with trustedAudiences := [""] }.validate .invalidConfig)
+    "empty trusted audience rejected"
   check (rejected ({ googleCfg with tokenEndpoint := "http://insecure.example/token" }).validate .invalidConfig)
     "non-HTTPS token endpoint rejected"
   check (rejected ({ googleCfg with redirectUri := "http://evil.example/cb" }).validate .invalidConfig)
@@ -78,6 +81,7 @@ def main : IO Unit := do
     (returnTo? := some "/chat") (loginHint? := some "alice@softshell.ai") (nowSeconds := pure 1000)
     | throw (IO.userError "startAuthorization succeeded")
   check (authUrl.startsWith "https://issuer.example/authorize?") "authorize URL prefix"
+  check (authUrl.contains "scope=openid%20email%20profile%20") "authorization URI retains RFC 3986 spaces"
   check (authUrl.contains "code_challenge_method=S256") "PKCE S256 in authorize URL"
   check (authUrl.contains ("code_challenge=" ++ Pkce.challengeOf tx.codeVerifier)) "PKCE challenge matches verifier"
   check (authUrl.contains ("state=" ++ tx.state)) "state in authorize URL"
@@ -129,8 +133,24 @@ def main : IO Unit := do
   check (rejected (verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken multiAudNoAzp)) .azpMismatch)
     "multi-audience ID token without azp rejected"
   let multiAudGoodAzp := replace multiAudNoAzp "azp" (.str testCfg.clientId)
-  check ((verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken multiAudGoodAzp)).isOk)
-    "multi-audience ID token with matching azp accepted"
+  let multiToken := signIdToken multiAudGoodAzp
+  check (rejected (verifyIdToken testCfg filteredKeys 1100 tx.nonce multiToken)
+    (.invalidIdToken .audienceMismatch)) "matching azp cannot authorize an untrusted audience"
+  let trusted := { testCfg with trustedAudiences := ["other-client", "peer"] }
+  check ((verifyIdToken trusted filteredKeys 1100 tx.nonce multiToken).isOk)
+    "explicitly trusted additional audience and matching azp accepted"
+  let mixed := replace multiAudGoodAzp "aud" (.arr #[.str testCfg.clientId, .str "peer", .str "unknown"])
+  check (rejected (verifyIdToken trusted filteredKeys 1100 tx.nonce (signIdToken mixed))
+    (.invalidIdToken .audienceMismatch)) "each additional audience must be trusted"
+  let peerOnly := replace idClaims "aud" (.str "peer")
+  check (rejected (verifyIdToken trusted filteredKeys 1100 tx.nonce (signIdToken peerOnly))
+    (.invalidIdToken .audienceMismatch)) "trusted peer cannot replace the client"
+  check (rejected (verifyIdTokenClaims trusted tx.nonce { verified.identity with audience := #["peer"] })
+    (.invalidIdToken .audienceMismatch)) "claims validation independently requires the client"
+  for payload in #[multiAudNoAzp, replace multiAudNoAzp "azp" (.str "peer"),
+      replace idClaims "azp" (.str "peer")] do
+    check (rejected (verifyIdToken trusted filteredKeys 1100 tx.nonce (signIdToken payload)) .azpMismatch)
+      "additional trust does not relax azp checks"
   let hdCfg := { testCfg with hostedDomain? := some "softshell.ai" }
   check ((verifyIdToken hdCfg filteredKeys 1100 tx.nonce (signIdToken idClaims)).isOk) "matching hd accepted"
   check (rejected (verifyIdToken hdCfg filteredKeys 1100 tx.nonce (signIdToken (replace idClaims "hd" (.str "other.org")))) .hostedDomainMismatch)
@@ -142,23 +162,49 @@ def main : IO Unit := do
   let .ok keyBytesB64 := TokenCipher.parseKey (Base64Url.encode keyBytes) | throw (IO.userError "b64url key parsed")
   check (keyBytes == keyBytesB64) "hex and base64url key equivalence"
   let aad := "https://accounts.google.com|sub-42|user-1".toUTF8
-  let .ok env ← TokenCipher.encrypt keyBytes aad "refresh-token-secret-value"
-    | throw (IO.userError "encrypt succeeded")
-  check ((TokenCipher.decrypt keyBytes aad env).toOption == some "refresh-token-secret-value") "decrypt roundtrip"
-  check (rejected (TokenCipher.decrypt keyBytes "wrong-aad".toUTF8 env) .cipherError) "wrong AAD rejected"
-  check (rejected (TokenCipher.decrypt (keyBytes.set! 0 255) aad env) .cipherError) "wrong key rejected"
-  check (rejected (TokenCipher.decrypt keyBytes aad (env ++ "A")) .cipherError) "tampered ciphertext rejected"
+  let plaintext := "refresh-token-secret-value"
+  -- Independent Node.js crypto vectors (createHmac and createCipheriv).
+  let legacy := "v1.ICEiIyQlJicoKSor.AYLuDnSclBfvqsatJxL83RgcG0Y9H_4h84Q0z4UAADsnDYe2paSivE4_"
+  let reference := "v2.ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8.Hhc_eEwirP09_W6mvOrMNfb2MFeB6inqVAnCcKDeoFfMTIQh_eVYXcrV"
+  let .ok env ← TokenCipher.encrypt keyBytes aad plaintext | throw (IO.userError "encrypt")
+  for sample in [legacy, reference, env] do
+    check ((TokenCipher.decrypt keyBytes aad sample).toOption == some plaintext) "envelope decryption"
+    check (rejected (TokenCipher.decrypt keyBytes "wrong-aad".toUTF8 sample) .cipherError) "wrong AAD rejected"
+    check (rejected (TokenCipher.decrypt (keyBytes.set! 0 255) aad sample) .cipherError) "wrong key rejected"
+
+  let ["v2", saltEnc, ctEnc] := env.splitOn "." | throw (IO.userError "expected v2 envelope")
+  let .ok salt := Base64Url.decode saltEnc 32 | throw (IO.userError "salt encoding")
+  let .ok ct := Base64Url.decode ctEnc 65552 | throw (IO.userError "ciphertext encoding")
+  check (salt.size == 32 && ct.size == plaintext.utf8ByteSize + 16) "v2 salt and tag widths"
+  -- RFC 5869 §2.3, one block. Cross-check the writer independently of its HKDF helper.
+  let referenceCt (parameter : ByteArray) :=
+    let info := "lean-auth/TokenCipher/v2/ChaCha20-Poly1305".toUTF8 ++ parameter
+    let subkey := HaclStar.hmacSha256 keyBytes (info.push 1)
+    HaclStar.ChaCha20Poly1305.encrypt subkey ⟨Array.replicate 12 0⟩ aad plaintext.toUTF8
+  check (ct == referenceCt salt) "v2 per-message key and fixed nonce"
+  for badSalt in [salt.extract 0 31, salt.push 0] do
+    let malformed := s!"v2.{Base64Url.encode badSalt}.{Base64Url.encode (referenceCt badSalt)}"
+    check (rejected (TokenCipher.decrypt keyBytes aad malformed) .cipherError)
+      "wrong salt width rejected even with a valid tag"
+  let .ok again ← TokenCipher.encrypt keyBytes aad plaintext | throw (IO.userError "second encryption")
+  let ["v2", salt2, ct2] := again.splitOn "." | throw (IO.userError "second v2 envelope")
+  check (salt2 != saltEnc && ct2 != ctEnc) "repeated encryption uses a fresh salt and subkey"
+  let altered := Base64Url.encode (ct.set! 0 (ct[0]! ^^^ 1))
+  for invalid in [s!"v2.{salt2}.{ctEnc}", s!"v2.{saltEnc}.{altered}",
+      s!"v1.{saltEnc}.{ctEnc}", s!"v3.{saltEnc}.{ctEnc}"] do
+    check (rejected (TokenCipher.decrypt keyBytes aad invalid) .cipherError) "altered envelope rejected"
 
   -- 8. Full mock OAuthClient flow (code exchange, refresh preserving refresh_token, revocation, coalesced RefreshManager)
   let tokenCalls ← Std.Mutex.new (0 : Nat)
   let revoked ← Std.Mutex.new false
   let mockTransport : OAuthTransport := {
     postForm := fun url body => do
+      check (body.contains "client_id=lip-client" && body.contains "client_secret=lip-secret")
+        "client credentials sent on exchange, refresh and revocation"
       if url == testCfg.tokenEndpoint then
         let count ← tokenCalls.atomically do modify (· + 1); get
         if body.contains "grant_type=authorization_code" then
           check (body.contains ("code_verifier=" ++ tx.codeVerifier)) "PKCE verifier sent in exchange"
-          check (body.contains "client_secret=lip-secret") "client_secret sent in exchange"
           let resp := json [
             ("access_token", .str "at-1"), ("token_type", .str "Bearer"),
             ("expires_in", toJson (3600 : Nat)), ("refresh_token", .str "rt-1"),
@@ -175,7 +221,8 @@ def main : IO Unit := do
         else
           return .ok (400, "{\"error\":\"unsupported_grant_type\"}")
       else if some url == testCfg.revocationEndpoint? then
-        check (body.contains "token=rt-1") "revocation sent token"
+        check (body == "token=rt-1&token_type_hint=refresh_token&client_id=lip-client&client_secret=lip-secret")
+          "revocation authenticates once and preserves token and hint"
         revoked.atomically (set true)
         return .ok (200, "")
       else
@@ -193,6 +240,13 @@ def main : IO Unit := do
     "refresh preserved original refresh_token"
   check ((← client.revokeToken "rt-1" (some "refresh_token")).isOk && (← revoked.atomically get))
     "revocation succeeded"
+  let basic := { client with config := { testCfg with clientAuthMethod := .clientSecretBasic } }
+  check (rejected (← basic.revokeToken "rt-1") .invalidConfig)
+    "unsupported Basic authentication cannot fall back to form credentials"
+  let special := { testCfg with clientId := "a b+~*", clientSecret := "s&=!" }
+  check (buildRevokeBody "a/b" none (some special) ==
+    "token=a%2Fb&client_id=a+b%2B%7E*&client_secret=s%26%3D%21")
+    "RFC 6749 Appendix B POST form encodes credentials separately from the token"
 
   -- Coalesced RefreshManager test
   let rm ← RefreshManager.create

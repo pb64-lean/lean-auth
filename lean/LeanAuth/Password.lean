@@ -37,7 +37,12 @@ def saltBytesLen : Nat := 16
 def keyBytesLen : Nat := 32
 def maxVerifyIterations : Nat := 10000000
 
+private def validIterations (iterations : Nat) : Bool :=
+  iterations > 0 && iterations ≤ maxVerifyIterations
+
 private def dummySaltBytes : ByteArray := ByteArray.mk (Array.replicate saltBytesLen 0)
+private def dummyDigest : String := String.ofList (List.replicate (2 * keyBytesLen) '0')
+private def hashPrefix := "pbkdf2-sha256-"
 
 /-- Derive a lowercase 64-hex-char PBKDF2-HMAC-SHA256 key from `saltBytes` and `password`. -/
 def deriveHex (saltBytes : ByteArray) (password : String) (iterations : Nat := 600000) :
@@ -49,11 +54,14 @@ def deriveHex (saltBytes : ByteArray) (password : String) (iterations : Nat := 6
 
 /-- Parse `pbkdf2-sha256-<iterations>$<32-hex-salt>$<64-hex-key>`. -/
 def parseHash (stored : String) : Option (Nat × ByteArray × String) := do
+  -- Bound malformed records before splitting, parsing a Nat or decoding hex.
+  guard (stored.utf8ByteSize ≤ hashPrefix.utf8ByteSize + (toString maxVerifyIterations).length +
+    2 + 2 * (saltBytesLen + keyBytesLen))
   let [scheme, saltHex, keyHex] := stored.splitOn "$" | none
-  guard (scheme.startsWith "pbkdf2-sha256-")
-  let iterStr := (scheme.drop "pbkdf2-sha256-".length).toString
+  guard (scheme.startsWith hashPrefix)
+  let iterStr := (scheme.drop hashPrefix.length).toString
   let iterations ← iterStr.toNat?
-  guard (iterations > 0 && iterations ≤ maxVerifyIterations)
+  guard (validIterations iterations)
   let saltBytes ← HaclStar.Hex.decode? saltHex
   guard (saltBytes.size == saltBytesLen)
   let keyBytes ← HaclStar.Hex.decode? keyHex
@@ -63,26 +71,32 @@ def parseHash (stored : String) : Option (Nat × ByteArray × String) := do
 /-- Generate a salted PBKDF2-HMAC-SHA256 password hash using OS randomness. -/
 def hash (password : String) (policy : Policy := {}) : IO (Except PasswordError String) := do
   unless policy.valid password do return .error .invalidLength
-  if policy.iterations == 0 || policy.iterations > maxVerifyIterations then
-    return .error .derivationFailed
+  unless validIterations policy.iterations do return .error .derivationFailed
   let saltBytes ← HaclStar.Random.bytes saltBytesLen
   if saltBytes.size != saltBytesLen then return .error .derivationFailed
   match deriveHex saltBytes password policy.iterations with
   | .error err => return .error err
   | .ok keyHex =>
-    return .ok s!"pbkdf2-sha256-{policy.iterations}${HaclStar.Hex.encode saltBytes}${keyHex}"
+    return .ok s!"{hashPrefix}{policy.iterations}${HaclStar.Hex.encode saltBytes}${keyHex}"
 
-/-- Verify `password` against an optional stored hash. Always executes the full PBKDF2
-derivation (using a dummy salt when the stored hash is absent or malformed) and compares
-digests in constant time to prevent user-enumeration timing leaks. -/
+-- Keep the comparison independent of which branch supplied the digest. In
+-- particular, do not specialize the missing-record case to a constant false.
+@[noinline] private def compareDigest (expected derived : String) (eligible : Bool) : Bool :=
+  HaclStar.ConstantTime.stringEqual expected derived && eligible
+
+/-- For policy-valid passwords, absent and malformed records use the policy's
+PBKDF2 cost, a dummy salt, and the same full-width comparison as valid records.
+Historical hashes retain their stored cost, so different iteration counts can
+still be distinguished by timing. Rehash old records after successful login. -/
 def verify (storedHash : Option String) (password : String) (policy : Policy := {}) :
     Except PasswordError Bool := do
   unless policy.valid password do return false
-  let (iterations, saltBytes, expected) := match storedHash.bind parseHash with
-    | some parsed => parsed
-    | none => (policy.iterations, dummySaltBytes, "")
+  unless validIterations policy.iterations do throw .derivationFailed
+  let (iterations, saltBytes, expected, eligible) := match storedHash.bind parseHash with
+    | some (n, salt, digest) => (n, salt, digest, !digest.isEmpty)
+    | none => (policy.iterations, dummySaltBytes, dummyDigest, false)
   let derived ← deriveHex saltBytes password iterations
-  return !expected.isEmpty && HaclStar.ConstantTime.stringEqual expected derived
+  return compareDigest expected derived eligible
 
 theorem verify_eq_true {storedHash : Option String} {password : String} {policy : Policy}
     (h : verify storedHash password policy = .ok true) :
@@ -92,16 +106,18 @@ theorem verify_eq_true {storedHash : Option String} {password : String} {policy 
       parseHash stored = some (iterations, saltBytes, expected) ∧
       !expected.isEmpty = true ∧
       deriveHex saltBytes password iterations = .ok expected := by
-  unfold verify at h
+  unfold verify compareDigest at h
   cases hval : policy.valid password
   · simp [hval, pure, Except.pure] at h
-  · simp only [hval, ↓reduceIte, bind, Except.bind] at h
+  · cases hcost : validIterations policy.iterations
+    · simp [hval, hcost, bind, Except.bind, throw, throwThe] at h
+    simp only [hval, hcost, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h
     cases hst : storedHash with
     | none =>
       simp only [hst, Option.bind_none] at h
       cases hder : deriveHex dummySaltBytes password policy.iterations with
       | error e => simp [hder] at h
-      | ok d => simp [hder, pure, Except.pure] at h
+      | ok d => simp [hder] at h
     | some stored =>
       simp only [hst, Option.bind_some] at h
       cases hparse : parseHash stored with
@@ -109,15 +125,15 @@ theorem verify_eq_true {storedHash : Option String} {password : String} {policy 
         simp only [hparse] at h
         cases hder : deriveHex dummySaltBytes password policy.iterations with
         | error e => simp [hder] at h
-        | ok d => simp [hder, pure, Except.pure] at h
+        | ok d => simp [hder] at h
       | some triple =>
         rcases triple with ⟨iterations, saltBytes, expected⟩
         simp only [hparse] at h
         cases hder : deriveHex saltBytes password iterations with
         | error e => simp [hder] at h
         | ok derived =>
-          simp only [hder, pure, Except.pure, Except.ok.injEq, Bool.and_eq_true] at h
-          rcases h with ⟨hne, hct⟩
+          simp only [hder, Except.ok.injEq, Bool.and_eq_true] at h
+          rcases h with ⟨hct, hne⟩
           have heq := (HaclStar.ConstantTime.stringEqual_iff expected derived).mp hct
           subst heq
           exact ⟨rfl, stored, iterations, saltBytes, expected, rfl, hparse, hne, hder⟩

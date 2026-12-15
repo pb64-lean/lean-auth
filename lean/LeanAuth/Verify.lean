@@ -1,4 +1,5 @@
 import LeanAuth.Core
+import HaclStar.ECDSA
 import HaclStar.Signature
 import TLS13.X509.RSA
 
@@ -30,6 +31,34 @@ structure VerificationKey where
   algorithm : Algorithm
   private material : TLS13.X509.PublicKey
 
+/-- RFC 8032 §§5.1.2–5.1.4, on public inputs only. The two possible signs of
+nonzero x have identical validity. Reject all points whose order divides 8. -/
+private def validEd25519Key (key : ByteArray) : Bool := Id.run do
+  if key.size != 32 then return false
+  let p : Nat := 2^255 - 19
+  let d : Nat := 37095705934669439343138083508754565189542113879843219016388785533085940283555
+  let y : Nat := key.data.foldr (fun byte acc => acc * 256 + byte.toNat) (0 : Nat) % 2^255
+  if y ≥ p then return false
+  let yy := y * y % p
+  let u := (yy + p - 1) % p
+  let v := (d * yy + 1) % p
+  -- x² = u/v. Orders 1 and 2 have x = 0, order 4 has y = 0, and
+  -- order 8 doubles to y = 0, i.e. x² + y² = 0 by the doubling formula.
+  if u == 0 || y == 0 || (u + yy * v) % p == 0 then return false
+  -- Euler's criterion on u*v tests whether u/v is a nonzero square,
+  -- since multiplying by v² preserves quadratic residuosity.
+  return TLS13.X509.RSA.modPow (u * v) ((p - 1) / 2) p == 1
+
+private def validPublicKey (algorithm : Algorithm) (material : TLS13.X509.PublicKey) : Bool :=
+  match algorithm, material with
+  | .rs256, .rsa key =>
+      let bits := key.modulus.log2 + 1
+      TLS13.X509.RSA.minRSABits ≤ bits && bits ≤ TLS13.X509.RSA.maxRSABits &&
+        key.modulus % 2 == 1 && 3 ≤ key.exponent && key.exponent < 2^32 && key.exponent % 2 == 1
+  | .es256, .p256 point => point.size == 65 && HaclStar.ECDSA.validPoint .p256 point
+  | .ed25519, .ed25519 key | .legacyEdDsa, .ed25519 key => validEd25519Key key
+  | _, _ => false
+
 private def bytesField (document : Lean.Json) (key : String) (maximum : Nat) : Except Error ByteArray := do
   let encoded ← stringField document key
   Base64Url.decode encoded maximum |>.mapError (fun _ => Error.invalidKey)
@@ -49,13 +78,11 @@ private def parseKey (document : Lean.Json) : Except Error VerificationKey := do
   let (algorithm, material) ← match kind with
     | "RSA" => do
         if alg?.any (· != "RS256") then throw .invalidKey
-        let n ← bytesField document "n" 512
+        let n ← bytesField document "n" ((TLS13.X509.RSA.maxRSABits + 7) / 8)
         let e ← bytesField document "e" 4
         if n.isEmpty || e.isEmpty || n[0]! == 0 || e[0]! == 0 then throw .invalidKey
         let modulus := TLS13.X509.RSA.os2ip n
         let exponent := TLS13.X509.RSA.os2ip e
-        if modulus.log2 + 1 < 2048 || modulus.log2 + 1 > 4096 || modulus % 2 != 1 ||
-            exponent < 3 || exponent % 2 != 1 then throw .invalidKey
         pure (.rs256, .rsa { modulus, exponent })
     | "EC" => do
         if alg?.any (· != "ES256") || (← stringField document "crv") != "P-256" then throw .invalidKey
@@ -68,9 +95,9 @@ private def parseKey (document : Lean.Json) : Except Error VerificationKey := do
         let algorithm ← Algorithm.parse (alg?.getD "Ed25519")
         if algorithm != .ed25519 && algorithm != .legacyEdDsa then throw .invalidKey
         let key ← bytesField document "x" 32
-        if key.size != 32 then throw .invalidKey
         pure (algorithm, .ed25519 key)
     | _ => throw .invalidKey
+  unless validPublicKey algorithm material do throw .invalidKey
   return ⟨keyId, algorithm, material⟩
 
 private def hasPrivateJwkField (document : Lean.Json) : Bool :=
@@ -247,18 +274,26 @@ private theorem validateClaims_success {policy : Policy} {now : Nat} {claims : L
     date_success issuedRead, date_success expiresRead, lifetime.1, lifetime.2,
     unexpired, issued, validateNotBefore_success notBefore⟩⟩
 
+/-- Check a JWS signature with an explicitly selected algorithm and public key.
+This low-level operation does not parse JWTs or check claims. -/
+def verifyJwsSignature (algorithm : Algorithm) (material : TLS13.X509.PublicKey)
+    (signingInput signature : ByteArray) : Except Error Unit := do
+  require (validPublicKey algorithm material) .invalidKey
+  let accepted := match material with
+    | .rsa key => TLS13.X509.RSA.verify key .pkcs1v15Sha256 signingInput signature
+    | .p256 point =>
+        signature.size == 64 && HaclStar.Signature.ecdsaP256Sha256 point signingInput
+          (signature.extract 0 32) (signature.extract 32 64)
+    | .ed25519 key =>
+        signature.size == 64 && HaclStar.Signature.ed25519 key signingInput signature
+    | _ => false
+  require accepted .invalidSignature
+
 /-- Check a JWS signature using this key's bound algorithm and the supplied signing bytes. -/
 def VerificationKey.acceptsSignature (key : VerificationKey) (algorithm : Algorithm)
     (signingInput signature : ByteArray) : Bool :=
   if key.algorithm != algorithm then false else
-  match key.algorithm, key.material with
-  | .rs256, .rsa publicKey => TLS13.X509.RSA.verify publicKey .pkcs1v15Sha256 signingInput signature
-  | .es256, .p256 point =>
-      signature.size == 64 && HaclStar.Signature.ecdsaP256Sha256 point signingInput
-        (signature.extract 0 32) (signature.extract 32 64)
-  | .ed25519, .ed25519 publicKey | .legacyEdDsa, .ed25519 publicKey =>
-      signature.size == 64 && HaclStar.Signature.ed25519 publicKey signingInput signature
-  | _, _ => false
+  (verifyJwsSignature algorithm key.material signingInput signature).isOk
 
 /-- Signature acceptance requires the algorithm bound to the key. -/
 theorem VerificationKey.acceptsSignature_algorithm {key : VerificationKey} {algorithm : Algorithm}
