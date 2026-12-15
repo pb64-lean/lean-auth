@@ -1,6 +1,7 @@
 import LeanAuth.Provider
 import HaclStar.ConstantTime
 import HaclStar.Hex
+import HaclStar.Random
 import HaclStar.Sha256
 import HaclStar.Aead
 import Std.Data.HashMap
@@ -93,7 +94,7 @@ def validVerifier (verifier : String) : Bool :=
 
 /-- Generate a 256-bit CSPRNG PKCE S256 verifier (43 base64url chars) and challenge. -/
 def generate : IO Pkce := do
-  let bytes ← IO.getRandomBytes 32
+  let bytes ← HaclStar.Random.bytes 32
   let verifier := Base64Url.encode bytes
   return { verifier, challenge := challengeOf verifier }
 
@@ -276,8 +277,8 @@ def startAuthorization (config : ProviderConfig)
     IO (Except OAuthError (AuthTransaction × String)) := do
   if let .error err := config.validate then return .error err
   if ttlSeconds == 0 || ttlSeconds > 3600 then return .error .invalidConfig
-  let stateBytes ← IO.getRandomBytes 32
-  let nonceBytes ← IO.getRandomBytes 32
+  let stateBytes ← HaclStar.Random.bytes 32
+  let nonceBytes ← HaclStar.Random.bytes 32
   let pkce ← Pkce.generate
   let now ← nowSeconds
   let tx : AuthTransaction := {
@@ -583,7 +584,7 @@ def parseKey (raw : String) : Except OAuthError ByteArray := do
 /-- Encrypt `plaintext` under 32-byte `key` with authenticated `aad` and a fresh 96-bit CSPRNG nonce. -/
 def encrypt (key aad : ByteArray) (plaintext : String) : IO (Except OAuthError String) := do
   if key.size != 32 || plaintext.utf8ByteSize > 65536 then return .error .cipherError
-  let nonce ← IO.getRandomBytes 12
+  let nonce ← HaclStar.Random.bytes 12
   if nonce.size != 12 then return .error .cipherError
   let ct := HaclStar.ChaCha20Poly1305.encrypt key nonce aad plaintext.toUTF8
   if ct.size < 16 then return .error .cipherError

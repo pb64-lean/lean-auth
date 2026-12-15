@@ -57,6 +57,13 @@ def main : IO Unit := do
     ("n", .str (Base64Url.encode rsaModulus)), ("e", .str "AQAB")]
   let .ok rsaKeys := parseJwks (json [("keys", .arr #[rsaKey])]).compress | throw (IO.userError "RSA JWKS")
   check ((verify policy rsaKeys 1000 rsaCredential).isOk) "independent OpenSSL RS256 fixture"
+  let .ok rsa := parseToken rsaCredential | throw (IO.userError "RS256 fixture parsing")
+  let badSignature := rsa.signature.set! 0 (rsa.signature[0]! ^^^ 1)
+  let forged := String.fromUTF8! rsa.signingInput ++ "." ++ Base64Url.encode badSignature
+  check (rejected (verify policy rsaKeys 1000 forged) .invalidSignature) "RS256 tamper"
+  -- Both moduli occupy 256 bytes. Only the original reaches the 2048-bit minimum.
+  let shortKey := replace rsaKey "n" (.str (Base64Url.encode (rsaModulus.set! 0 0x7f)))
+  check (rejected (parseJwks (json [("keys", .arr #[shortKey])]).compress) .invalidKey) "2047-bit RSA modulus rejected"
   check (!(parseJwks (json [("keys", .arr #[replace rsaKey "n" (.str "AQ")])]).compress).isOk) "small RSA modulus rejected"
   check (!(parseJwks (json [("keys", .arr #[replace rsaKey "e" (.str "Ag")])]).compress).isOk) "invalid RSA exponent rejected"
   IO.println "LeanAuth signature and policy tests passed"

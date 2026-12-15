@@ -1,3 +1,4 @@
+import HaclStar.Random
 import LeanAuth.HttpTransport
 import Test.Fixtures
 
@@ -21,10 +22,11 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
     pure { status := 200, headers := #[("content-type", "application/jwk-set+json")], body := jwks.toUTF8 } }
   let server ← Async.toIO do
     let socket ← listener.accept
-    let entropy ← IO.getRandomBytes 64
     ContextAsync.run <| HttpLean.Transport.serveTlsConnection socket {
-      serverRandom := entropy.extract 0 32, x25519Private := entropy.extract 32 64
-      certificateChain := certificates, signingKey := key.extract 16 48 } application
+      serverRandom := ← HaclStar.Random.bytes 32
+      x25519Private := ← HaclStar.Random.sampleX25519Private
+      mlkemEntropy := some (← HaclStar.Random.sampleMLKEMCoins)
+      certificateChain := certificates, signingKey := .ed25519 (key.extract 16 48) } application
   let managed ← LeanAuth.HttpTransport.create {
     policy, jwksUrl := s!"https://localhost:{port}/jwks", trustAnchorsPEM := some root }
   try

@@ -7,9 +7,9 @@ local_path_override(module_name = "lean-auth", path = "../..")
 bazel_dep(name = "http-lean", version = "0.1.0", repo_name = "http_lean")
 archive_override(
     module_name = "http-lean",
-    integrity = "sha256-m2bEgfCbOKedAqf/c+3V+1aHwPcor++Y8pnGTFeJfQs=",
-    strip_prefix = "http-lean-1adbafa69a643e1221eba00114f0ae693ed2ad74",
-    urls = ["https://github.com/pb64-lean/http-lean/archive/1adbafa69a643e1221eba00114f0ae693ed2ad74.tar.gz"],
+    integrity = "sha256-nfJ3KmXWGU55f/ku/XzNizMQNgEGehBWT9r0VzzD620=",
+    strip_prefix = "http-lean-bdbbb4c4eb6d0a40f996ea0afc4e1813bb18684c",
+    urls = ["https://github.com/pb64-lean/http-lean/archive/bdbbb4c4eb6d0a40f996ea0afc4e1813bb18684c.tar.gz"],
 )
 
 bazel_dep(name = "rules_lean", version = "0.1.0")
@@ -21,9 +21,9 @@ archive_override(
 )
 
 # The gRPC rules and their two vendored protobuf modules share one release archive.
-GRPC_ARCHIVE_URLS = ["https://github.com/pb64-lean/grpc-lean/archive/b1389a965a82338afa5ac8d5501de11e510acdc8.tar.gz"]
-GRPC_ARCHIVE_PREFIX = "grpc-lean-b1389a965a82338afa5ac8d5501de11e510acdc8"
-GRPC_ARCHIVE_INTEGRITY = "sha256-nGIT1r8OnclqzSu9a5Yn0+g43SE1JQ/U6DQWd7bV1gk="
+GRPC_ARCHIVE_URLS = ["https://github.com/pb64-lean/grpc-lean/archive/51823139f3e406dfcfde3b05b8684fd18d3f7762.tar.gz"]
+GRPC_ARCHIVE_PREFIX = "grpc-lean-51823139f3e406dfcfde3b05b8684fd18d3f7762"
+GRPC_ARCHIVE_INTEGRITY = "sha256-X0wd235xDl9KHc4weHfzb026OxA/DxbfOxVtSszB2CQ="
 
 bazel_dep(name = "rules_lean_grpc", version = "0.2.0")
 archive_override(
@@ -52,17 +52,17 @@ archive_override(
 bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
 archive_override(
     module_name = "http2-lean",
-    integrity = "sha256-Sh8jZRaxo6kEaW9sDrPeB/BxSk0BVpQByHqXVdgLb7M=",
-    strip_prefix = "http2-lean-831cb714aaf404790294807831a8224f12087daf",
-    urls = ["https://github.com/pb64-lean/http2-lean/archive/831cb714aaf404790294807831a8224f12087daf.tar.gz"],
+    integrity = "sha256-/ozIaHDBxJKkpwvvI9ZGVo3sbe9ENqWcAlA7ESHKjDg=",
+    strip_prefix = "http2-lean-40ece1a9ab9e2ec38e7f459b2d7e68788f6231d0",
+    urls = ["https://github.com/pb64-lean/http2-lean/archive/40ece1a9ab9e2ec38e7f459b2d7e68788f6231d0.tar.gz"],
 )
 
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
 archive_override(
     module_name = "tls13-lean",
-    integrity = "sha256-nDcnQ6pBtxPVM3OBnR0D76YA1uIoQozdz+IuwItGXzk=",
-    strip_prefix = "tls13-lean-0afdbe38f53e5ad3c8906aaf59eb9ff47e1337c0",
-    urls = ["https://github.com/pb64-lean/tls13-lean/archive/0afdbe38f53e5ad3c8906aaf59eb9ff47e1337c0.tar.gz"],
+    integrity = "sha256-zU7ZdcRKnd26J44qRSjyOKH4x+ksB2beKKK/hxHmDZg=",
+    strip_prefix = "tls13-lean-54dc3e80ea8b26ccafc7cfdb2f4f293f95299c55",
+    urls = ["https://github.com/pb64-lean/tls13-lean/archive/54dc3e80ea8b26ccafc7cfdb2f4f293f95299c55.tar.gz"],
 )
 
 lean = use_extension("@rules_lean//lean:extensions.bzl", "lean")

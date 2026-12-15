@@ -1,3 +1,4 @@
+import HaclStar.Random
 import LeanAuth.OAuth.Http
 import Test.Fixtures
 
@@ -77,9 +78,9 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
 
   let acceptOne : IO (AsyncTask Unit) := Async.toIO do
     let socket ← listener.accept
-    let entropy ← IO.getRandomBytes 64
     ContextAsync.run <| HttpLean.Transport.serveTlsConnection socket {
-      serverRandom := entropy.extract 0 32, x25519Private := entropy.extract 32 64
+      serverRandom := ← HaclStar.Random.bytes 32
+      x25519Private := ← HaclStar.Random.sampleX25519Private
       certificateChain := certificates, signingKey := .ed25519 (key.extract 16 48) } application
 
   -- 1. Test OIDC discovery over real TLS 1.3

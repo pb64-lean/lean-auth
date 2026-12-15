@@ -1,6 +1,7 @@
 import HaclStar.ConstantTime
 import HaclStar.Hex
 import HaclStar.Pbkdf2
+import HaclStar.Random
 
 /-!
 Versioned PBKDF2-HMAC-SHA256 password hashing and constant-time verification
@@ -64,7 +65,7 @@ def hash (password : String) (policy : Policy := {}) : IO (Except PasswordError 
   unless policy.valid password do return .error .invalidLength
   if policy.iterations == 0 || policy.iterations > maxVerifyIterations then
     return .error .derivationFailed
-  let saltBytes ← IO.getRandomBytes (USize.ofNat saltBytesLen)
+  let saltBytes ← HaclStar.Random.bytes saltBytesLen
   if saltBytes.size != saltBytesLen then return .error .derivationFailed
   match deriveHex saltBytes password policy.iterations with
   | .error err => return .error err

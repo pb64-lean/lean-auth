@@ -10,23 +10,23 @@ archive_override(
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
 archive_override(
     module_name = "tls13-lean",
-    integrity = "sha256-W51MS5CuxAfnrD5MTScwGKoklwpFcJyisoI7OgN+cx4=",
-    strip_prefix = "tls13-lean-33bac211d8f437397c5e32fae9fba762b1c76802",
-    urls = ["https://github.com/pb64-lean/tls13-lean/archive/33bac211d8f437397c5e32fae9fba762b1c76802.tar.gz"],
+    integrity = "sha256-zU7ZdcRKnd26J44qRSjyOKH4x+ksB2beKKK/hxHmDZg=",
+    strip_prefix = "tls13-lean-54dc3e80ea8b26ccafc7cfdb2f4f293f95299c55",
+    urls = ["https://github.com/pb64-lean/tls13-lean/archive/54dc3e80ea8b26ccafc7cfdb2f4f293f95299c55.tar.gz"],
 )
 bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
 archive_override(
     module_name = "http2-lean",
-    integrity = "sha256-Sh8jZRaxo6kEaW9sDrPeB/BxSk0BVpQByHqXVdgLb7M=",
-    strip_prefix = "http2-lean-831cb714aaf404790294807831a8224f12087daf",
-    urls = ["https://github.com/pb64-lean/http2-lean/archive/831cb714aaf404790294807831a8224f12087daf.tar.gz"],
+    integrity = "sha256-/ozIaHDBxJKkpwvvI9ZGVo3sbe9ENqWcAlA7ESHKjDg=",
+    strip_prefix = "http2-lean-40ece1a9ab9e2ec38e7f459b2d7e68788f6231d0",
+    urls = ["https://github.com/pb64-lean/http2-lean/archive/40ece1a9ab9e2ec38e7f459b2d7e68788f6231d0.tar.gz"],
 )
 bazel_dep(name = "http-lean", version = "0.1.0", repo_name = "http_lean")
 archive_override(
     module_name = "http-lean",
-    integrity = "sha256-m2bEgfCbOKedAqf/c+3V+1aHwPcor++Y8pnGTFeJfQs=",
-    strip_prefix = "http-lean-1adbafa69a643e1221eba00114f0ae693ed2ad74",
-    urls = ["https://github.com/pb64-lean/http-lean/archive/1adbafa69a643e1221eba00114f0ae693ed2ad74.tar.gz"],
+    integrity = "sha256-nfJ3KmXWGU55f/ku/XzNizMQNgEGehBWT9r0VzzD620=",
+    strip_prefix = "http-lean-bdbbb4c4eb6d0a40f996ea0afc4e1813bb18684c",
+    urls = ["https://github.com/pb64-lean/http-lean/archive/bdbbb4c4eb6d0a40f996ea0afc4e1813bb18684c.tar.gz"],
 )
 lean = use_extension("@rules_lean//lean:extensions.bzl", "lean", dev_dependency = True)
 lean.nix_toolchain(

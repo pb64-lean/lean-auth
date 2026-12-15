@@ -2,9 +2,8 @@
 
 This Bazel module builds the HTTP and gRPC adapters on Lean 4.35.0 against the
 enclosing `lean-auth` checkout. Its module manifest pins `rules_lean`,
-`grpc-lean` v0.2.0 (including its protobuf modules), `http2-lean` and
-`tls13-lean` to source archives. Git needs read access to the private
-`pb64-lean/http-lean` repository to fetch its pinned commit.
+`grpc-lean` v0.2.0 (including its protobuf modules), `http-lean`, `http2-lean`
+and `tls13-lean` to source archives.
 
 From the `lean-auth` repository root, run the adapter tests and the HTTPS JWKS
 loopback with the checked-in lockfile. Bazel supplies the loopback's certificates

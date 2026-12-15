@@ -20,8 +20,12 @@ def authenticate (publicJwks credential : String) (now : Nat) := do
 
 Compact signed JWTs using RS256 (RSA 2048–4096), ES256 (P-256) and fully-specified
 Ed25519. Legacy `EdDSA` requires both an explicitly bound JWK and policy opt-in.
-HACL* verifies ECDSA/Ed25519; existing TLS13 RSA verification enforces canonical
-PKCS#1 v1.5 SHA-256 padding. Original compact signing bytes are preserved.
+HACL* verifies ECDSA and Ed25519 signatures. `TLS13.X509.RSA.verify` enforces
+canonical PKCS#1 v1.5 SHA-256 padding. Original compact signing bytes are preserved.
+
+Password salts, PKCE verifiers, OAuth state, OIDC nonces and token encryption
+nonces use the OS CSPRNG through `HaclStar.Random`. Entropy failures propagate
+as I/O errors.
 
 Every policy fixes issuer, audience, algorithms and token purpose (`at+jwt` by
 default). `iss`, nonempty `sub`, `aud`, integral `iat` and `exp` are mandatory;
@@ -114,8 +118,7 @@ backoff and deterministic clocks.
 
 The separately rooted service integration exercises HTTP/gRPC principal mapping
 and a real TLS JWKS server on Lean 4.35.0. It builds against this checkout and
-pinned upstream dependencies. Fetching the private `pb64-lean/http-lean`
-repository requires Git read access. [Service build and test instructions](integrations/service/README.md)
+pinned upstream archives. See the [service build and test instructions](integrations/service/README.md).
 
 Design references: [JWT best practices (RFC 8725)](https://www.rfc-editor.org/rfc/rfc8725.html),
 [JWS (RFC 7515)](https://www.rfc-editor.org/rfc/rfc7515.html),
