@@ -143,8 +143,7 @@ private def stripTrailingSlash (url : String) : String :=
 /-- Fetch and validate `<issuer>/.well-known/openid-configuration` over HTTPS.
 Enforces exact issuer equality per OIDC Discovery 1.0 §4.3 and HTTPS endpoints. -/
 def discover (http : HttpLean.Client) (issuer : String) : IO (Except OAuthError DiscoveryDocument) := do
-  let base := stripTrailingSlash issuer
-  let url := base ++ "/.well-known/openid-configuration"
+  let url := stripTrailingSlash issuer ++ "/.well-known/openid-configuration"
   let .ok uri := HttpLean.Url.parseInitial url | return .error .invalidConfig
   if uri.scheme != .https || url.utf8ByteSize > 2048 then return .error .invalidConfig
   try
@@ -155,13 +154,12 @@ def discover (http : HttpLean.Client) (issuer : String) : IO (Except OAuthError 
         let some text := String.fromUTF8? response.body | return .error .invalidResponse
         let .ok json := StrictJson.parse text 65536 | return .error .invalidResponse
         let .ok returnedIssuer := stringField json "issuer" | return .error .invalidResponse
-        if stripTrailingSlash returnedIssuer != base then return .error .invalidResponse
+        if returnedIssuer != issuer then return .error .invalidResponse
         let .ok authEndpoint := stringField json "authorization_endpoint" | return .error .invalidResponse
+        if authEndpoint.contains '#' then return .error .invalidResponse
         let .ok tokenEndpoint := stringField json "token_endpoint" | return .error .invalidResponse
         let .ok jwksUri := stringField json "jwks_uri" | return .error .invalidResponse
-        let revocationEndpoint? := match optionalString json "revocation_endpoint" with
-          | .ok val => val
-          | .error _ => none
+        let .ok revocationEndpoint? := optionalString json "revocation_endpoint" | return .error .invalidResponse
         for endpoint in #[authEndpoint, tokenEndpoint, jwksUri] do
           let .ok parsed := HttpLean.Url.parseInitial endpoint | return .error .invalidResponse
           if parsed.scheme != .https then return .error .invalidResponse

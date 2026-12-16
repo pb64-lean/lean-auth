@@ -90,6 +90,15 @@ def main : IO Unit := do
   check (authUrl.contains "include_granted_scopes=true") "incremental scopes flag"
   check (tx.expiresAt == 1600 && tx.returnTo == "/chat") "transaction expiry and returnTo"
 
+  for suffix in ["#fragment", "?tenant=one#", "?tenant=one#fragment"] do
+    let cfg := { testCfg with authorizationEndpoint := testCfg.authorizationEndpoint ++ suffix }
+    check (rejected cfg.validate .invalidConfig && rejected (buildAuthorizationUrl cfg tx) .invalidConfig)
+      "authorization endpoints cannot contain a fragment"
+  let withQuery := { testCfg with authorizationEndpoint := testCfg.authorizationEndpoint ++ "?tenant=a%23b" }
+  let .ok url := buildAuthorizationUrl withQuery tx | throw (IO.userError "valid authorization endpoint query")
+  check (url.startsWith (withQuery.authorizationEndpoint ++ "&response_type=code&"))
+    "preserve existing query and percent-encoded hash"
+
   check ((validateCallback tx { code? := some "auth-code-1", state? := some tx.state } 1599).toOption == some "auth-code-1")
     "valid callback accepted"
   check (rejected (validateCallback tx { code? := some "auth-code-1", state? := some tx.state } 1600) .expiredTransaction)
@@ -196,12 +205,14 @@ def main : IO Unit := do
 
   -- 8. Full mock OAuthClient flow (code exchange, refresh preserving refresh_token, revocation, coalesced RefreshManager)
   let tokenCalls ← Std.Mutex.new (0 : Nat)
+  let clock ← IO.mkRef (1100 : Nat)
   let revoked ← Std.Mutex.new false
   let mockTransport : OAuthTransport := {
     postForm := fun url body => do
       check (body.contains "client_id=lip-client" && body.contains "client_secret=lip-secret")
         "client credentials sent on exchange, refresh and revocation"
       if url == testCfg.tokenEndpoint then
+        clock.modify (· + 7) -- Simulate time spent waiting for each token response.
         let count ← tokenCalls.atomically do modify (· + 1); get
         if body.contains "grant_type=authorization_code" then
           check (body.contains ("code_verifier=" ++ tx.codeVerifier)) "PKCE verifier sent in exchange"
@@ -228,16 +239,17 @@ def main : IO Unit := do
       else
         return .error .transportError
   }
-  let jwksProv ← Provider.create testCfg.idTokenPolicy (pure (.ok mixedJwks)) { lenientJwks := true } (pure 1100) (pure 0)
-  let client : OAuthClient := { config := testCfg, jwksProvider := jwksProv, transport := mockTransport, nowSeconds := pure 1100 }
+  let jwksProv ← Provider.create testCfg.idTokenPolicy (pure (.ok mixedJwks)) { lenientJwks := true } clock.get (pure 0)
+  let client : OAuthClient := { config := testCfg, jwksProvider := jwksProv, transport := mockTransport, nowSeconds := clock.get }
   let .ok (tokens, claims) ← client.completeAuthorization tx { code? := some "code-xyz", state? := some tx.state }
     | throw (IO.userError "completeAuthorization succeeded")
-  check (tokens.accessToken == "at-1" && tokens.refreshToken? == some "rt-1" && tokens.expiresAt? == some 4700)
-    "token exchange result"
+  check (tokens.accessToken == "at-1" && tokens.refreshToken? == some "rt-1") "token exchange result"
+  check (tokens.expiresAt? == some (1107 + 3600)) "code exchange expiry starts at response receipt"
   check (claims.subject == "google-sub-42") "OIDC subject verified"
   let .ok refreshed ← client.refreshToken "rt-1" | throw (IO.userError "refreshToken succeeded")
   check (refreshed.accessToken.startsWith "at-refreshed-" && refreshed.refreshToken? == some "rt-1")
     "refresh preserved original refresh_token"
+  check (refreshed.expiresAt? == some (1114 + 3600)) "refresh expiry starts at response receipt"
   check ((← client.revokeToken "rt-1" (some "refresh_token")).isOk && (← revoked.atomically get))
     "revocation succeeded"
   let basic := { client with config := { testCfg with clientAuthMethod := .clientSecretBasic } }
@@ -259,18 +271,29 @@ def main : IO Unit := do
       entered.resolve ()
       let _ ← IO.wait release.result?
     return .ok { accessToken := s!"shared-{c}", tokenType := "Bearer", refreshToken? := some "rt-1" }
-  let owner ← IO.asTask (rm.coalesce "user-1:google" slowRefresh) .dedicated
+  let grant := "user-1:google"
+  let owner ← IO.asTask (rm.coalesce grant slowRefresh) .dedicated
   let _ ← IO.wait entered.result?
-  let waiters ← (List.range 8).mapM fun _ => IO.asTask (rm.coalesce "user-1:google" slowRefresh) .dedicated
-  while (← rm.waiterCount "user-1:google") < 8 do
+  let waiters ← (List.range 8).mapM fun _ => IO.asTask (rm.coalesce grant slowRefresh) .dedicated
+  while (← rm.waiterCount grant) < waiters.length do
     IO.sleep 1
+  -- Run one more caller synchronously at publication, before resolve returns.
+  -- Erasing first would let this caller become a second owner.
+  let ⟨inFlight⟩ := rm
+  let some (promise, _) ← inFlight.atomically (do return (← get)[grant]?)
+    | throw (IO.userError "missing in-flight refresh")
+  let joining ← IO.mapTask (fun _ => rm.coalesce grant slowRefresh) promise.result? (sync := true)
   release.resolve ()
   let .ok (.ok ownerTok) ← IO.wait owner | throw (IO.userError "coalesce owner failed")
   check (ownerTok.accessToken == "shared-1") "coalesce owner token"
   for w in waiters do
     let .ok (.ok wTok) ← IO.wait w | throw (IO.userError "coalesce waiter failed")
     check (wTok.accessToken == "shared-1") "coalesce waiter shared result"
+  let .ok (.ok joined) ← IO.wait joining | throw (IO.userError "coalesce during publication failed")
+  check (joined == ownerTok) "grant still shares the result during publication"
   check ((← refreshCount.atomically get) == 1) "concurrent refreshes coalesced to 1 call"
+  let .ok next ← rm.coalesce grant slowRefresh | throw (IO.userError "subsequent refresh failed")
+  check (next.accessToken == "shared-2") "completed grant cleared for the next refresh"
 
   jwksProv.close
   IO.println "LeanAuth OAuth 2.0 / OIDC unit tests passed"

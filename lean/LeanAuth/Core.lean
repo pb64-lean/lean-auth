@@ -147,8 +147,11 @@ private partial def value (chars : Array Char) (depth : Nat) : Parser Unit := do
       if raw.startsWith "-" || (raw.toList.headD ' ').isDigit then
         let exponents := (raw.toLower.splitOn "e").drop 1
         for exponent in exponents do
-          let some number := exponent.toInt? | throw .malformedToken
-          if number.natAbs > 1000 then throw .tooLarge
+          let digits := exponent.dropPrefix (fun c : Char => c == '+' || c == '-')
+          -- Lean's toNat? also permits underscores, which JSON forbids.
+          unless digits.all Char.isDigit do throw .malformedToken
+          let some magnitude := digits.toNat? | throw .malformedToken
+          if magnitude > 1000 then throw .tooLarge
       set index
   | none => throw .malformedToken
 
@@ -197,10 +200,11 @@ private def parseTokenParts (protectedPart payloadPart signaturePart : String) :
   let object ← headerJson.getObj? |>.mapError (fun _ => Error.invalidHeader)
   for (key, _) in object.toList do
     unless #["alg", "kid", "typ"].contains key do throw .invalidHeader
-  let algorithm ← Algorithm.parse (← stringField headerJson "alg")
-  let keyId ← stringField headerJson "kid"
+  let algorithmName ← stringField headerJson "alg" |>.mapError (fun _ => Error.invalidHeader)
+  let algorithm ← Algorithm.parse algorithmName
+  let keyId ← stringField headerJson "kid" |>.mapError (fun _ => Error.invalidHeader)
   if keyId.isEmpty || keyId.utf8ByteSize > 128 then throw .invalidHeader
-  let tokenType ← optionalString headerJson "typ"
+  let tokenType ← optionalString headerJson "typ" |>.mapError (fun _ => Error.invalidHeader)
   let claims ← StrictJson.parse payloadText 16384
   let _ ← claims.getObj? |>.mapError (fun _ => Error.invalidClaims)
   return ({ algorithm, keyId, tokenType }, claims, signature)

@@ -14,7 +14,37 @@ private def extractFormField (body key : String) : Option String :=
     let parts := pair.splitOn "="
     if parts.headD "" == key then some (String.intercalate "=" (parts.drop 1)) else none
 
+private def testDiscovery : IO Unit := do
+  let base := "https://issuer.example/tenant"
+  let issuer := base ++ "/"
+  let metadata := json [
+    ("issuer", .str issuer),
+    ("authorization_endpoint", .str (base ++ "/authorize")),
+    ("token_endpoint", .str (base ++ "/token")),
+    ("jwks_uri", .str (base ++ "/jwks"))
+  ]
+  let discover (expected : String) (doc : Lean.Json) := LeanAuth.OAuth.Http.discover {
+    send := fun request => do
+      check (request.url == base ++ "/.well-known/openid-configuration") "discovery URL"
+      return .ok { status := 200, body := doc.compress.toUTF8 }
+    stream := fun _ _ => pure (.error .unsupported)
+    close := pure ()
+  } expected
+  let .ok doc ← discover issuer metadata | throw (IO.userError "matching issuer with trailing slash")
+  check (doc.issuer == issuer && doc.revocationEndpoint?.isNone) "exact issuer and absent revocation endpoint"
+  let .error .invalidResponse ← discover base metadata
+    | throw (IO.userError "unexpected trailing slash in returned issuer")
+  let .error .invalidResponse ← discover issuer (replace metadata "issuer" (.str base))
+    | throw (IO.userError "missing trailing slash in returned issuer")
+  for value in #[Lean.toJson (1 : Nat), .bool false, json [], .arr #[], .null] do
+    let .error .invalidResponse ← discover issuer (replace metadata "revocation_endpoint" value)
+      | throw (IO.userError "non-string revocation endpoint accepted")
+  let .error .invalidResponse ← discover issuer
+      (replace metadata "authorization_endpoint" (.str (base ++ "/authorize#fragment")))
+    | throw (IO.userError "discovered authorization endpoint with fragment accepted")
+
 private def run (rootPath certPath keyPath : String) : IO Unit := do
+  testDiscovery
   let root ← IO.FS.readFile rootPath
   let .ok certificates := TLS13.X509.PEM.decodeCertificates (← IO.FS.readFile certPath)
     | throw (IO.userError "fixture certificate PEM")

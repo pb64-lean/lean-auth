@@ -191,7 +191,7 @@ def idTokenPolicy (config : ProviderConfig) : Policy := {
 
 def validate (config : ProviderConfig) : Except OAuthError Unit := do
   unless isHttpsUrl config.issuer &&
-      isHttpsUrl config.authorizationEndpoint &&
+      isHttpsUrl config.authorizationEndpoint && !config.authorizationEndpoint.contains '#' &&
       isHttpsUrl config.tokenEndpoint &&
       isHttpsUrl config.jwksEndpoint do
     throw .invalidConfig
@@ -541,11 +541,19 @@ structure OidcVerificationEvidence (config : ProviderConfig) (keys : Array Verif
   subject : claims.subject = claims.identity.subject
   nonceClaim : stringField claims.identity.claims "nonce" = .ok claims.nonce
   nonceMatches : claims.nonce = expectedNonce
+  azpClaim : optionalString claims.identity.claims "azp" = .ok claims.authorizedParty?
   azpMatches : ∀ azp, claims.authorizedParty? = some azp → azp = config.clientId
   multiAudienceAzp : claims.identity.audience.size > 1 → claims.authorizedParty? = some config.clientId
+  audienceClaim : LeanAuth.audienceClaim claims.identity.claims = .ok claims.identity.audience
   clientAudience : config.clientId ∈ claims.identity.audience
   trustedAudiences : ∀ aud ∈ claims.identity.audience, aud = config.clientId ∨ aud ∈ config.trustedAudiences
+  hostedDomainClaim : optionalString claims.identity.claims "hd" = .ok claims.hostedDomain?
   hostedDomainMatches : ∀ hd, config.hostedDomain? = some hd → claims.hostedDomain? = some hd
+
+private theorem mapError_oauth_success {α : Type} {c : Except Error α}
+    {f : Error → OAuthError} {result : α} :
+    c.mapError f = .ok result ↔ c = .ok result := by
+  cases c <;> simp [Except.mapError]
 
 private theorem verifyIdTokenClaims_success {config : ProviderConfig} {expectedNonce : String}
     {identity : Identity} {claims : OidcClaims}
@@ -556,24 +564,23 @@ private theorem verifyIdTokenClaims_success {config : ProviderConfig} {expectedN
     claims.subject = identity.subject ∧
     stringField identity.claims "nonce" = .ok claims.nonce ∧
     claims.nonce = expectedNonce ∧
+    optionalString identity.claims "azp" = .ok claims.authorizedParty? ∧
     (∀ azp, claims.authorizedParty? = some azp → azp = config.clientId) ∧
     (identity.audience.size > 1 → claims.authorizedParty? = some config.clientId) ∧
     config.clientId ∈ identity.audience ∧
     (∀ aud ∈ identity.audience, aud = config.clientId ∨ aud ∈ config.trustedAudiences) ∧
+    optionalString identity.claims "hd" = .ok claims.hostedDomain? ∧
     (∀ hd, config.hostedDomain? = some hd → claims.hostedDomain? = some hd) := by
   unfold verifyIdTokenClaims at success
-  simp only [bind_oauth_success, requireOAuth_success, exists_const, pure, Except.pure, Except.ok.injEq] at success
-  rcases success with ⟨_, nonce, hnonceRead, hnonceCt, azp?, _, hazpAll, hmulti, haud, hd?, _, hhdAll,
-    email?, _, ev?, _, name?, _, pic?, _, hret⟩
+  simp only [bind_oauth_success, requireOAuth_success, mapError_oauth_success, exists_const, pure,
+    Except.pure, Except.ok.injEq] at success
+  rcases success with ⟨_, nonce, hnonceRead, hnonceCt, azp?, hazpRead, hazpAll, hmulti, haud,
+    hd?, hhdRead, hhdAll, email?, _, ev?, _, name?, _, pic?, _, hret⟩
   subst hret
-  have hnonceStr : stringField identity.claims "nonce" = .ok nonce := by
-    cases h : stringField identity.claims "nonce" with
-    | error _ => simp [h, Except.mapError] at hnonceRead
-    | ok v => simpa only [h, Except.mapError, Except.ok.injEq] using hnonceRead
   have hnonceEq : nonce = expectedNonce := (constantTimeEqual_eq_true hnonceCt).symm
   simp only [Bool.and_eq_true, Array.contains_iff_mem, Array.all_eq_true_iff_forall_mem, Bool.or_eq_true,
     beq_iff_eq, List.contains_iff_mem] at haud
-  refine ⟨rfl, hiss, rfl, hnonceStr, hnonceEq, ?_, ?_, haud.1, haud.2, ?_⟩
+  refine ⟨rfl, hiss, rfl, hnonceRead, hnonceEq, hazpRead, ?_, ?_, haud.1, haud.2, hhdRead, ?_⟩
   · intro azp hazp
     subst hazp
     simpa [Option.all, beq_iff_eq] using hazpAll
@@ -591,16 +598,29 @@ theorem verifyIdToken_success {config : ProviderConfig} {keys : Array Verificati
     OidcVerificationEvidence config keys now expectedNonce raw claims := by
   unfold verifyIdToken at success
   rcases bind_oauth_success.mp success with ⟨identity, hjwtMap, hclaims⟩
-  have hjwt : LeanAuth.verify config.idTokenPolicy keys now raw = .ok identity := by
-    cases h : LeanAuth.verify config.idTokenPolicy keys now raw with
-    | error _ => simp [h, Except.mapError] at hjwtMap
-    | ok id => simpa only [h, Except.mapError, Except.ok.injEq] using hjwtMap
+  have hjwt := mapError_oauth_success.mp hjwtMap
   rcases verify_success hjwt with ⟨_, _, _, _, _, _, _, hev⟩
   have hiss : identity.issuer = config.issuer := hev.identityPolicy.issuer
   rcases verifyIdTokenClaims_success hiss hclaims with
-    ⟨hid, hiss', hsub, hnc, hneq, hazp, hmulti, hclient, htrusted, hhd⟩
-  rw [← hid] at hjwt hsub hnc hmulti hclient htrusted
-  exact ⟨hjwt, hiss', hsub, hnc, hneq, hazp, hmulti, hclient, htrusted, hhd⟩
+    ⟨hid, hiss', hsub, hnc, hneq, hazpRead, hazp, hmulti, hclient, htrusted, hhdRead, hhd⟩
+  subst identity
+  exact ⟨hjwt, hiss', hsub, hnc, hneq, hazpRead, hazp, hmulti,
+    hev.identityPolicy.audienceClaim, hclient, htrusted, hhdRead, hhd⟩
+
+/-- The OIDC audience, authorized party and hosted domain come from the parsed JWT payload. -/
+theorem verifyIdToken_payload {config : ProviderConfig} {keys : Array VerificationKey}
+    {now : Nat} {expectedNonce raw : String} {claims : OidcClaims}
+    (success : verifyIdToken config keys now expectedNonce raw = .ok claims) :
+    ∃ token, parseToken raw = .ok token ∧
+      claims.identity.claims = token.claims ∧
+      audienceClaim token.claims = .ok claims.identity.audience ∧
+      optionalString token.claims "azp" = .ok claims.authorizedParty? ∧
+      optionalString token.claims "hd" = .ok claims.hostedDomain? := by
+  have oidc := verifyIdToken_success success
+  rcases verify_success oidc.jwtVerified with ⟨token, _, _, _, parsed, _, _, jwt⟩
+  refine ⟨token, parsed, jwt.claims, ?_⟩
+  rw [← jwt.claims]
+  exact ⟨oidc.audienceClaim, oidc.azpClaim, oidc.hostedDomainClaim⟩
 
 /-! Authenticated encryption for OAuth tokens at rest (ChaCha20-Poly1305, RFC 8439).
 New envelopes use `v2.<base64url-salt>.<base64url-ciphertext-and-tag>`.
@@ -683,6 +703,13 @@ private def post (client : OAuthClient) (url body : String) : IO (Except OAuthEr
     client.transport.postFormBasic url body client.config.clientId client.config.clientSecret
   else client.transport.postForm url body
 
+-- Use the receipt time for expires_in on both code exchange and refresh.
+private def requestTokens (client : OAuthClient) (formBody : String) : IO (Except OAuthError TokenSet) := do
+  match ← client.post client.config.tokenEndpoint formBody with
+  | .error err => return .error err
+  | .ok (200, body) => return parseTokenResponse body (← client.nowSeconds)
+  | .ok _ => return .error .providerError
+
 def startAuthorization (client : OAuthClient)
     (ttlSeconds : Nat := 600)
     (extraScopes : Array String := #[])
@@ -697,16 +724,11 @@ def startAuthorization (client : OAuthClient)
 3. Verify the returned OIDC `id_token` signature (via coalesced JWKS cache) and `nonce`/`azp`/`hd`. -/
 def completeAuthorization (client : OAuthClient) (tx : AuthTransaction)
     (params : CallbackParams) : IO (Except OAuthError (TokenSet × OidcClaims)) := do
-  let now ← client.nowSeconds
-  let code ← match validateCallback tx params now with
+  let code ← match validateCallback tx params (← client.nowSeconds) with
     | .error err => return .error err
     | .ok code => pure code
   let formBody := buildCodeExchangeBody client.config code tx.codeVerifier
-  let (status, respBody) ← match ← client.post client.config.tokenEndpoint formBody with
-    | .error err => return .error err
-    | .ok pair => pure pair
-  if status != 200 then return .error .providerError
-  let tokens ← match parseTokenResponse respBody now with
+  let tokens ← match ← client.requestTokens formBody with
     | .error err => return .error err
     | .ok t => pure t
   let some idToken := tokens.idToken? | return .error .invalidResponse
@@ -722,13 +744,8 @@ provider omits a rotated token (standard Google behavior). -/
 def refreshToken (client : OAuthClient) (currentRefreshToken : String)
     (scopes? : Option (Array String) := none) : IO (Except OAuthError TokenSet) := do
   if currentRefreshToken.isEmpty then return .error .invalidConfig
-  let now ← client.nowSeconds
   let formBody := buildRefreshBody client.config currentRefreshToken scopes?
-  let (status, respBody) ← match ← client.post client.config.tokenEndpoint formBody with
-    | .error err => return .error err
-    | .ok pair => pure pair
-  if status != 200 then return .error .providerError
-  match parseTokenResponse respBody now with
+  match ← client.requestTokens formBody with
   | .error err => return .error err
   | .ok tokens =>
       return .ok { tokens with refreshToken? := tokens.refreshToken?.or (some currentRefreshToken) }
@@ -781,8 +798,9 @@ def coalesce (manager : RefreshManager) (grantKey : String)
       | none => return .error .unavailable
   | .inr promise =>
       let result ← try action catch _ => pure (.error .unavailable)
-      manager.inFlight.atomically do modify (·.erase grantKey)
+      -- Keep the grant joinable until its result is available to every waiter.
       promise.resolve result
+      manager.inFlight.atomically do modify (·.erase grantKey)
       return result
 
 end RefreshManager

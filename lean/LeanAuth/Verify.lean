@@ -194,6 +194,14 @@ private theorem date_success {claims : Lean.Json} {name : String} {value : Nat}
   simp only [pure, Except.pure, Except.ok.injEq, decide_eq_true_eq] at result
   exact result.2 ▸ ⟨source, result.1⟩
 
+/-- Read the JWT `aud` claim, preserving a string as a singleton or all array entries in order. -/
+def audienceClaim (claims : Lean.Json) : Except Error (Array String) := do
+  let aud ← claims.getObjVal? "aud" |>.mapError (fun _ => Error.invalidClaims)
+  match aud with
+    | .str value => pure #[value]
+    | .arr values => values.mapM (fun val => val.getStr? |>.mapError (fun _ => Error.invalidClaims))
+    | _ => throw .invalidClaims
+
 /-- The claim constraints required of an authenticated identity. -/
 structure Identity.Satisfies (identity : Identity) (policy : Policy) (now : Nat) : Prop where
   issuer : identity.issuer = policy.issuer
@@ -201,6 +209,7 @@ structure Identity.Satisfies (identity : Identity) (policy : Policy) (now : Nat)
   subjectClaim : stringField identity.claims "sub" = .ok identity.subject
   subjectNonempty : identity.subject.isEmpty = false
   subjectBound : identity.subject.utf8ByteSize ≤ 1024
+  audienceClaim : LeanAuth.audienceClaim identity.claims = .ok identity.audience
   audience : policy.audience ∈ identity.audience
   audienceNonempty : identity.audience.isEmpty = false
   audienceBound : identity.audience.size ≤ 32
@@ -214,13 +223,6 @@ structure Identity.Satisfies (identity : Identity) (policy : Policy) (now : Nat)
   notBefore : (identity.claims.getObjVal? "nbf").isOk = true →
     ∃ value, NumericDate identity.claims "nbf" value ∧
       value < identity.expiresAt ∧ value ≤ now + policy.clockSkewSeconds
-
-private def audienceClaim (claims : Lean.Json) : Except Error (Array String) := do
-  let aud ← claims.getObjVal? "aud" |>.mapError (fun _ => Error.invalidClaims)
-  match aud with
-    | .str value => pure #[value]
-    | .arr values => values.mapM (fun val => val.getStr? |>.mapError (fun _ => Error.invalidClaims))
-    | _ => throw .invalidClaims
 
 private def validateNotBefore (policy : Policy) (now expiresAt : Nat) (claims : Lean.Json) :
     Except Error Unit := do
@@ -270,7 +272,7 @@ private theorem validateClaims_success {policy : Policy} {now : Nat} {claims : L
     decide_eq_true_eq, beq_iff_eq, Array.contains_iff_mem, Nat.not_lt, Nat.not_le]
     at issuerMatches subjectValid audienceValid audienceMatches lifetime unexpired issued
   exact ⟨rfl, ⟨issuerMatches, issuerRead, subjectRead, subjectValid.1, subjectValid.2,
-    audienceMatches, audienceValid.1.1, audienceValid.1.2, audienceValid.2,
+    audienceRead, audienceMatches, audienceValid.1.1, audienceValid.1.2, audienceValid.2,
     date_success issuedRead, date_success expiresRead, lifetime.1, lifetime.2,
     unexpired, issued, validateNotBefore_success notBefore⟩⟩
 

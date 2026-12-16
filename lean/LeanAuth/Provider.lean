@@ -22,7 +22,7 @@ private structure CacheState where
   keys : Array VerificationKey := #[]
   expiresAt : Nat := 0
   refreshAfter : Nat := 0
-  refreshing : Option (IO.Promise Bool) := none
+  refreshing : Option (IO.Promise Bool × Nat) := none
   negative : Array (String × Nat) := #[]
   closed : Bool := false
 
@@ -49,6 +49,11 @@ def Provider.create (policy : Policy) (fetch : FetchJwks) (config : CacheConfig 
     throw (IO.userError "invalid authentication cache bounds")
   return ⟨policy, config, fetch, nowSeconds, cacheSeconds, ← Std.Mutex.new {}⟩
 
+/-- Number of callers that have joined the current JWKS refresh, excluding its owner. -/
+def Provider.waiterCount (provider : Provider) : IO Nat :=
+  provider.state.atomically do
+    return ((← get).refreshing.map Prod.snd).getD 0
+
 private inductive Decision where
   | ready (keys : Array VerificationKey)
   | wait (signal : IO.Promise Bool)
@@ -63,11 +68,13 @@ private def Provider.decide (provider : Provider) (keyId : String) (now : Nat) :
       return .ready state.keys
     if state.negative.any (fun (id, expires) => id == keyId && now < expires) then
       return .reject .invalidKey
-    if let some signal := state.refreshing then return .wait signal
+    if let some (signal, waiters) := state.refreshing then
+      set { state with refreshing := some (signal, waiters + 1) }
+      return .wait signal
     if now < state.refreshAfter then
       return .reject (if now < state.expiresAt then .invalidKey else .unavailable)
     let signal ← IO.Promise.new
-    set { state with refreshing := some signal, refreshAfter := now + provider.config.minimumRefreshSeconds }
+    set { state with refreshing := some (signal, 0), refreshAfter := now + provider.config.minimumRefreshSeconds }
     return .refresh signal
 
 private def Provider.refresh (provider : Provider) (signal : IO.Promise Bool) : IO Bool := do
@@ -157,7 +164,7 @@ def Provider.close (provider : Provider) : IO Unit := do
   let signal ← provider.state.atomically do
     let state ← get
     set { state with closed := true, keys := #[], negative := #[] }
-    return state.refreshing
+    return state.refreshing.map Prod.fst
   if let some signal := signal then let _ ← IO.wait signal.result?; pure ()
 
 end LeanAuth

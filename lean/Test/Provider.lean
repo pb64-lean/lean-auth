@@ -14,21 +14,31 @@ def main : IO Unit := do
     if count == 1 then
       entered.resolve ()
       let _ ← IO.wait release.result?
-    document.atomically get
+    let result ← document.atomically get
+    -- A failed fetch takes longer than the minimum refresh interval.
+    if !result.isOk then monotonic.atomically (modify (· + 11))
+    return result
   let cache : CacheConfig := {
-    ttlSeconds := 100, minimumRefreshSeconds := 10
+    ttlSeconds := 100, minimumRefreshSeconds := 10, failureBackoffSeconds := 5
     negativeTtlSeconds := 60, maximumNegativeEntries := 2 }
   let provider ← Provider.create policy fetch cache (wall.atomically get) (monotonic.atomically get)
-  let owner ← IO.asTask (provider.authenticate sign)
+  let owner ← IO.asTask (provider.authenticate sign) .dedicated
   let _ ← IO.wait entered.result?
-  let waiters ← (List.range 20).mapM fun _ => IO.asTask (provider.authenticate sign)
-  release.resolve ()
+  let waiters ← (List.range 20).mapM fun _ => IO.asTask (provider.authenticate sign) .dedicated
+  -- Each waiter must have joined the owner's promise before a cache hit is possible.
+  try
+    while (← provider.waiterCount) < waiters.length do
+      check (!(← waiters.anyM fun task => IO.hasFinished task)) "waiter returned before the refresh completed"
+      IO.sleep 1
+  finally
+    release.resolve ()
   let .ok result ← IO.wait owner | throw (IO.userError "owner threw")
   check result.isOk "owner authenticated"
   for waiter in waiters do
     let .ok result ← IO.wait waiter | throw (IO.userError "waiter threw")
     check result.isOk "coalesced waiter authenticated"
   check ((← calls.atomically get) == 1) "concurrent refresh coalesced"
+  check ((← provider.waiterCount) == 0) "completed refresh cleared its waiters"
   for n in [0:100] do
     check (!(← provider.authenticate (sign claims ("missing-" ++ toString n))).isOk) "unknown kid denied"
   check ((← calls.atomically get) == 1) "unknown kid storm throttled"
@@ -50,11 +60,22 @@ def main : IO Unit := do
   document.atomically (set (Except.error Error.unavailable : Except Error String))
   check (!(← provider.authenticate (sign claims "rotated")).isOk) "expired keys fail closed on network failure"
   check ((← calls.atomically get) == 4) "failure fetched once"
-  for _ in [0:20] do discard <| provider.authenticate (sign claims "rotated")
+  -- Started at 120, failed at 131. Only failure backoff blocks retries from 131 to 135.
+  document.atomically (set (Except.ok (jwks "rotated") : Except Error String))
+  monotonic.atomically (set 135)
+  for _ in [0:20] do
+    check ((← provider.authenticate (sign claims "rotated")) matches .error .unavailable)
+      "failed refresh backs off even when the upstream has recovered"
   check ((← calls.atomically get) == 4) "failure backoff bounded"
+  monotonic.atomically (set 136)
+  check ((← provider.authenticate (sign claims "rotated")).isOk) "retry allowed at backoff expiry"
+  check ((← calls.atomically get) == 5) "retry fetched once"
+  -- Expire the recovered keys so an open provider would fetch and succeed.
+  monotonic.atomically (set 236)
   provider.close
-  check (!(← provider.authenticate (sign claims "rotated")).isOk) "closed admission fenced"
-  check ((← calls.atomically get) == 4) "closed provider never fetches"
+  check ((← provider.authenticate (sign claims "rotated")) matches .error .unavailable)
+    "closed admission fenced"
+  check ((← calls.atomically get) == 5) "closed provider never fetches"
   let throwing ← Provider.create policy (throw (IO.userError "secret upstream response")) {} (pure 1000) (pure 0)
   check (!(← throwing.authenticate sign).isOk) "fetch exception redacted"
   throwing.close

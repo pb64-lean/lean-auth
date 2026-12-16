@@ -102,14 +102,17 @@ transport-independent OAuth 2.0 / OIDC client layer:
   hosted-domain checks. The client ID must occur in `aud`. Every other audience
   must appear in `ProviderConfig.trustedAudiences` (empty by default). Multiple
   audiences require `azp`, which must equal the client ID whenever present.
-  `verifyIdToken_success` proves these checks in `//lean:verification_assurance`.
+  `verifyIdToken_success` proves these checks. `//lean:verification_assurance`
+  also pins `verifyIdToken_payload`, which ties the verified audience, authorized
+  party and hosted domain to the decoded `aud`, `azp` and `hd` fields.
 - **Client authentication** uses the same method for code exchange, refresh
   and RFC 7009 revocation. The default `.clientSecretPost` sends credentials
   in the HTTPS form body for providers supporting that method. Select
   `clientAuthMethod := .clientSecretBasic` for HTTP Basic. Custom transports
   must implement `postFormBasic` to use it. An empty secret selects public
   client behavior and sends only the client ID for identification.
-  `RefreshManager` coalesces concurrent refreshes per grant.
+  Code exchange and refresh compute `expiresAt?` from the response receipt
+  time and `expires_in`. `RefreshManager` coalesces concurrent refreshes per grant.
 - **Token encryption at rest** uses a dedicated, uniformly random 32-byte
   master key. `TokenCipher.encrypt` writes `v2.<salt>.<ciphertext-and-tag>`
   with unpadded base64url fields. HKDF-Expand-SHA256 derives a 32-byte key
@@ -121,7 +124,10 @@ transport-independent OAuth 2.0 / OIDC client layer:
 - **Managed HTTPS transport (`//:oauth_http`, `LeanAuth.OAuth.Http`)**: wires
   `OAuthClient` and OIDC Discovery (`/.well-known/openid-configuration`) to
   `HttpLean.Transport` (TLS 1.3 via `tls13-lean`, redirects disabled, 64 KiB
-  response cap, finite deadlines).
+  response cap, finite deadlines). Discovery requires an exact issuer match,
+  including any trailing slash. A supplied `revocation_endpoint` must be an
+  HTTPS URL string. Authorization endpoints may include a query but must
+  omit fragments.
 
 ## Build and test
 
@@ -134,9 +140,11 @@ lake build auth_parser_test
 ```
 
 Bazel and Lake use Lean 4.35.0. Bazel is authoritative for native crypto.
-Lake supports the standalone pure parser only. Tests cover actual RSA/OpenSSL,
-HACL* ES256/Ed25519, adversarial parsing/claims, concurrent refresh, rotation,
-backoff and deterministic clocks.
+Both Bazel roots pin [`tls13-lean` at `025ec49`](https://github.com/pb64-lean/tls13-lean/commit/025ec49c68e3a6ef5f1745d3e3e52258b44a54c7)
+and [`http-lean` at `e3e5da9`](https://github.com/pb64-lean/http-lean/commit/e3e5da90a74cfe741142a93526646bbeaf4916d1).
+Lake supports the standalone pure parser without external dependencies.
+Tests cover actual RSA/OpenSSL, HACL* ES256/Ed25519, adversarial parsing/claims,
+concurrent refresh, rotation, backoff and deterministic clocks.
 
 The separately rooted service integration exercises HTTP/gRPC principal mapping
 and a real TLS JWKS server on Lean 4.35.0. It builds against this checkout and
