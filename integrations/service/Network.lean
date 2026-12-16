@@ -10,11 +10,7 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
     | throw (IO.userError "fixture certificate PEM")
   let key ← IO.FS.readBinFile keyPath
   check (key.size == 48) "fixture PKCS8 size"
-  let listener ← TCP.Socket.Server.mk
-  listener.bind (.v4 { addr := .ofParts 127 0 0 1, port := 0 })
-  listener.listen 1
-  let address ← listener.getSockName
-  let port := match address with | .v4 value => value.port | .v6 value => value.port
+  let (listener, port) ← listenLocalhost 1
   let requests ← Std.Mutex.new (0 : Nat)
   let application : HttpLean.Server.Application := { handle := fun incoming => do
     check (incoming.headers.get? "authorization" == none) "credentials leaked to JWKS endpoint"

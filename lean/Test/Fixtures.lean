@@ -3,12 +3,30 @@ import HaclStar.Hex
 import HaclStar.P256
 import Lean.Data.Json.Printer
 import Lean.Data.Json.FromToJson
+import Std.Async.DNS
+import Std.Async.TCP
 
 namespace Test.Fixtures
 open LeanAuth Lean
 
 def check (ok : Bool) (detail : String) : IO Unit :=
   unless ok do throw (IO.userError detail)
+
+/-- The test certificate names localhost. Bind its first address so HTTPS
+doesn't depend on fallback after a refused IPv4 or IPv6 connection. -/
+def listenLocalhost (backlog : UInt32) : IO (Std.Async.TCP.Socket.Server × UInt16) := do
+  let addresses ← (Std.Async.DNS.getAddrInfo "localhost" "0").block
+  let listener ← Std.Async.TCP.Socket.Server.mk
+  match (addresses[0]? : Option Std.Net.IPAddr) with
+  | some (.v4 addr) =>
+    check (addr.octets[0] == 127) "expected IPv4 loopback"
+    listener.bind (.v4 { addr, port := 0 })
+  | some (.v6 addr) =>
+    check (addr == .ofParts 0 0 0 0 0 0 0 1) "expected IPv6 loopback"
+    listener.bind (.v6 { addr, port := 0 })
+  | none => throw (IO.userError "localhost lookup returned no addresses")
+  listener.listen backlog
+  return (listener, (← listener.getSockName).port)
 
 def json (fields : List (String × Lean.Json)) : Lean.Json := Lean.Json.mkObj fields
 

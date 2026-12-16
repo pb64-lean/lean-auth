@@ -20,11 +20,7 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
     | throw (IO.userError "fixture certificate PEM")
   let key ← IO.FS.readBinFile keyPath
   check (key.size == 48) "fixture PKCS8 size"
-  let listener ← TCP.Socket.Server.mk
-  listener.bind (.v4 { addr := .ofParts 127 0 0 1, port := 0 })
-  listener.listen 8
-  let address ← listener.getSockName
-  let port := match address with | .v4 value => value.port | .v6 value => value.port
+  let (listener, port) ← listenLocalhost 8
   let issuer := s!"https://localhost:{port}"
   let expectedNonce ← Std.Mutex.new ""
   let expectedVerifier ← Std.Mutex.new ""

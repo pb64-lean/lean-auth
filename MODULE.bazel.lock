@@ -322,8 +322,8 @@
     },
     "@@rules_lean+//lean:extensions.bzl%lean": {
       "general": {
-        "bzlTransitiveDigest": "wBGvgrtpyQNQj/b0vK6QfL6t2D8rHEpWAlVk7wgQ9h0=",
-        "usagesDigest": "QMM89mJZIyNzEyMEdGp/IQ5ZFlPAktOHQAYwC5Jz+EQ=",
+        "bzlTransitiveDigest": "Nc4sTS2xxDYjEi2y/DLAyUTNfGMIu0VPT1wupiClfWk=",
+        "usagesDigest": "SKiaIe9mDXnko5QuuM5WCYTkiHCJx2uMLWK+RUiOp9M=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -335,9 +335,12 @@
               "nix_file_deps": [
                 "@@rules_lean+//nix:default.nix",
                 "@@rules_lean+//nix:lean-overlay.nix",
+                "@@rules_lean+//nix:patches/0001-http-duplex.patch",
+                "@@rules_lean+//nix:patches/0002-http-upgrade.patch",
+                "@@rules_lean+//nix:patches/0003-signal-selector.patch",
                 "@@rules_lean+//nix:sources.json"
               ],
-              "attr": "lean4_upstream_std"
+              "attr": "lean4_upstream_std_http"
             }
           }
         },
