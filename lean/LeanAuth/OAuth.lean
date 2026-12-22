@@ -1,6 +1,7 @@
 import LeanAuth.Provider
+import CommonUtils.Codecs.Hex
+import CommonUtils.Codecs.Percent
 import HaclStar.ConstantTime
-import HaclStar.Hex
 import HaclStar.Hkdf
 import HaclStar.Random
 import HaclStar.Sha256
@@ -47,38 +48,18 @@ theorem constantTimeEqual_eq_true {a b : String}
     (h : constantTimeEqual a b = true) : a = b :=
   (HaclStar.ConstantTime.stringEqual_iff a b).mp h
 
-private def hexUpper : Array Char :=
-  "0123456789ABCDEF".toList.toArray
-
-private def isUnreservedByte (byte : UInt8) : Bool :=
-  let n := byte.toNat
-  (65 ≤ n && n ≤ 90) || (97 ≤ n && n ≤ 122) || (48 ≤ n && n ≤ 57) ||
-    n == 45 || n == 46 || n == 95 || n == 126
-
 /-- RFC 3986 percent-encoding of a single URI component. -/
-def percentEncode (value : String) : String := Id.run do
-  let bytes := value.toUTF8
-  let mut out : Array Char := #[]
-  for byte in bytes.data do
-    if isUnreservedByte byte then
-      out := out.push (Char.ofNat byte.toNat)
-    else
-      out := out.push '%'
-      out := out.push hexUpper[byte.toNat / 16]!
-      out := out.push hexUpper[byte.toNat % 16]!
-  return String.ofList out.toList
+def percentEncode (value : String) : String :=
+  CommonUtils.Codecs.Percent.encode .rfc3986 value
 
 /-- Encode one UTF-8 form component per RFC 6749 Appendix B. -/
 def encodeFormComponent (value : String) : String :=
-  (((percentEncode value).replace "%20" "+").replace "%2A" "*").replace "~" "%7E"
-
-private def encodeParams (encode : String → String) (params : Array (String × String)) : String :=
-  String.intercalate "&" <| params.toList.map fun (k, v) =>
-    encode k ++ "=" ++ encode v
+  CommonUtils.Codecs.Percent.encodeForm value
 
 /-- Encode key-value pairs as `application/x-www-form-urlencoded` (RFC 6749 Appendix B). -/
 def encodeForm (params : Array (String × String)) : String :=
-  encodeParams encodeFormComponent params
+  String.intercalate "&" <| params.toList.map fun (k, v) =>
+    encodeFormComponent k ++ "=" ++ encodeFormComponent v
 
 /-- PKCE S256 verifier and challenge pair (RFC 7636). -/
 structure Pkce where
@@ -94,6 +75,11 @@ def challengeOf (verifier : String) : String :=
 
 theorem challengeOf_eq (verifier : String) :
     challengeOf verifier = Base64Url.encode (HaclStar.sha256 verifier.toUTF8) := rfl
+
+private def isUnreservedByte (byte : UInt8) : Bool :=
+  let n := byte.toNat
+  (65 ≤ n && n ≤ 90) || (97 ≤ n && n ≤ 122) || (48 ≤ n && n ≤ 57) ||
+    n == 45 || n == 46 || n == 95 || n == 126
 
 /-- RFC 7636 §4.1 verifier syntax: 43..128 unreserved characters. -/
 def validVerifier (verifier : String) : Bool :=
@@ -285,7 +271,7 @@ def buildAuthorizationUrl (config : ProviderConfig) (tx : AuthTransaction)
     if !hint.isEmpty && hint.utf8ByteSize ≤ 254 && isAsciiNoControl hint then
       params := params.push ("login_hint", hint)
   let separator := if config.authorizationEndpoint.contains '?' then "&" else "?"
-  return config.authorizationEndpoint ++ separator ++ encodeParams percentEncode params
+  return config.authorizationEndpoint ++ separator ++ CommonUtils.Codecs.Percent.encodeQuery params.toList
 
 /-- Create a fresh authorization transaction (CSPRNG `state`, `nonce`, PKCE `S256`) and its redirect URL. -/
 def startAuthorization (config : ProviderConfig)
@@ -630,9 +616,7 @@ namespace TokenCipher
 /-- Parse a 32-byte encryption key from 64 hex characters or canonical 43-char base64url. -/
 def parseKey (raw : String) : Except OAuthError ByteArray := do
   let trimmed := raw.trimAscii.toString
-  if trimmed.length == 64 then
-    if let some bytes := HaclStar.Hex.decode? trimmed then
-      if bytes.size == 32 then return bytes
+  if let some bytes := CommonUtils.Codecs.Hex.decodeFixed? 32 trimmed then return bytes
   match Base64Url.decode trimmed 32 with
   | .ok bytes =>
       if bytes.size == 32 then return bytes else throw .cipherError

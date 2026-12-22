@@ -1,5 +1,9 @@
 import LeanAuth.Core
 import HaclStar.ConstantTime
+import CommonUtils.Codecs.Base64
+import CommonUtils.Codecs.Hex
+import CommonUtils.Http.BasicAuth
+import CommonUtils.Http.Cookie
 
 /-!
 Reusable web authentication primitives:
@@ -13,51 +17,16 @@ namespace LeanAuth
 
 namespace Base64
 
-private def alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
+def encode (bytes : ByteArray) : String :=
+  CommonUtils.Codecs.Base64.encodeStd bytes
 
-def encode (bytes : ByteArray) : String := Id.run do
-  let mut output : Array Char := #[]
-  let mut acc := 0
-  let mut bits := 0
-  for byte in bytes.data do
-    acc := acc * 256 + byte.toNat
-    bits := bits + 8
-    while bits ≥ 6 do
-      bits := bits - 6
-      output := output.push alphabet[(acc / 2^bits) % 64]!
-      acc := acc % 2^bits
-  if bits > 0 then
-    output := output.push alphabet[(acc * 2^(6 - bits)) % 64]!
-  while output.size % 4 != 0 do
-    output := output.push '='
-  return String.ofList output.toList
-
-/-- Strict canonical padded RFC 4648 Base64 decoder; rejects non-zero trailing bits
-and inputs exceeding `maximumBytes`. -/
+/-- Decode canonical padded RFC 4648 Base64 up to `maximumBytes`. -/
 def decode (text : String) (maximumBytes : Nat := 65536) : Except Error ByteArray := do
-  let chars := text.toList.toArray
-  if chars.size % 4 != 0 then throw .malformedToken
-  if chars.size > ((maximumBytes + 2) / 3) * 4 then throw .tooLarge
-  let mut bytes := ByteArray.emptyWithCapacity (chars.size / 4 * 3)
-  for index in [:chars.size / 4] do
-    let start := index * 4
-    let some a := alphabet.findIdx? (· == chars[start]!) | throw .malformedToken
-    let some b := alphabet.findIdx? (· == chars[start + 1]!) | throw .malformedToken
-    bytes := bytes.push (UInt8.ofNat (a * 4 + b / 16))
-    if chars[start + 2]! == '=' then
-      unless start + 4 == chars.size && chars[start + 3]! == '=' && b % 16 == 0 do
-        throw .malformedToken
-    else
-      let some c := alphabet.findIdx? (· == chars[start + 2]!) | throw .malformedToken
-      bytes := bytes.push (UInt8.ofNat (b % 16 * 16 + c / 4))
-      if chars[start + 3]! == '=' then
-        unless start + 4 == chars.size && c % 4 == 0 do
-          throw .malformedToken
-      else
-        let some d := alphabet.findIdx? (· == chars[start + 3]!) | throw .malformedToken
-        bytes := bytes.push (UInt8.ofNat (c % 4 * 64 + d))
-  if bytes.size > maximumBytes then throw .tooLarge
-  return bytes
+  -- Invalid quartet length takes precedence over the size limit.
+  if text.length % 4 != 0 then throw .malformedToken
+  CommonUtils.Codecs.Base64.decodeBounded .std maximumBytes text |>.mapError fun
+    | .tooLarge => .tooLarge
+    | _ => .malformedToken
 
 end Base64
 
@@ -66,16 +35,10 @@ namespace BasicAuth
 /-- Parse an HTTP `Authorization: Basic <base64>` header into `(username, secret)`.
 Splits on the first `:` so secrets containing colons remain intact. -/
 def parse (authorization : String) (maximumBytes : Nat := 4096) : Option (String × String) := do
-  let trimmed := authorization.trimAscii.toString
-  let [scheme, encoded] := trimmed.splitOn " " | none
-  guard (scheme.toLower == "basic" && !encoded.isEmpty)
-  let bytes ← (Base64.decode encoded maximumBytes).toOption
-  let credentials ← String.fromUTF8? bytes
-  let parts := credentials.splitOn ":"
-  guard (parts.length ≥ 2)
-  let username := parts.headD ""
-  let secret := String.intercalate ":" (parts.drop 1)
-  return (username, secret)
+  let trimmed := authorization.trimAscii
+  -- Require a single space between the scheme and credentials.
+  guard (!(trimmed.drop 6).startsWith ' ')
+  CommonUtils.Http.BasicAuth.parse? trimmed.toString maximumBytes
 
 end BasicAuth
 
@@ -102,15 +65,15 @@ structure Options where
 
 /-- Format a `Set-Cookie` header value. -/
 def formatSetCookie (name value : String) (opts : Options := {}) : String :=
-  let base := s!"{name}={value}; Path={opts.path}"
-  let withAge := match opts.maxAge with
-    | some age => s!"{base}; Max-Age={age}"
-    | none => base
-  let withSameSite := s!"{withAge}; SameSite={opts.sameSite.headerValue}"
+  -- Keep SameSite before HttpOnly and Secure.
+  let base := CommonUtils.Http.Cookie.renderSetCookie {
+    name, value, path? := some opts.path, maxAge? := opts.maxAge.map Int.ofNat
+  }
+  let withSameSite := s!"{base}; SameSite={opts.sameSite.headerValue}"
   let withHttpOnly := if opts.httpOnly then s!"{withSameSite}; HttpOnly" else withSameSite
   if opts.secure then s!"{withHttpOnly}; Secure" else withHttpOnly
 
-/-- Extract the first matching cookie value from a `Cookie` request header. -/
+/-- Match `name=` literally and preserve quotes in the first matching value. -/
 def parseHeader (cookieHeader name : String) : Option String := do
   let pattern := name ++ "="
   (cookieHeader.splitOn ";").findSome? fun entry =>
@@ -130,7 +93,7 @@ def validateToken (expected : String) (supplied : Option String) : Bool :=
 /-- Validate a fixed-width hex double-submit CSRF cookie against a form/header token. -/
 def validateHexToken (expected supplied : String) (hexChars : Nat := 32) : Bool :=
   expected.length == hexChars &&
-    expected.toList.all Char.isHexDigit &&
+    expected.all (fun c => (CommonUtils.Codecs.Hex.nibbleVal? c).isSome) &&
     HaclStar.ConstantTime.stringEqual expected supplied
 
 theorem validateToken_eq_true {expected : String} {supplied : Option String}

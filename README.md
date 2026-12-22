@@ -43,10 +43,11 @@ coercion, session issuance, OAuth flow, JWE, HMAC, refresh token, introspection 
 authorization policy engine is implied.
 
 The strict profile rejects duplicate JSON keys (including escaped aliases),
-noncanonical base64url, excessive nesting/numbers, unknown protected headers,
-`crit`, `b64`, embedded keys and token-controlled `jku`/`x5u` endpoints. Only
-`alg`, `kid`, `typ` are accepted as protected headers. JWKs must be public-only,
-have unique nonempty IDs, compatible key type/curve/algorithm and optional
+unpaired surrogate escapes and noncanonical base64url. It bounds JSON nesting
+and numbers. Protected headers allow only `alg`, `kid` and `typ`, excluding
+`crit`, `b64`, embedded keys and token-controlled `jku`/`x5u` endpoints.
+JWKs must be public-only, have unique nonempty IDs,
+compatible key type/curve/algorithm and optional
 `use=sig`/`key_ops=[verify]`. A malformed or unusable JWK rejects the entire set;
 mixed encryption/signature sets must be filtered by a trusted issuer publisher.
 
@@ -142,7 +143,8 @@ lake build auth_parser_test
 Bazel and Lake use Lean 4.35.0. Bazel is authoritative for native crypto.
 Both Bazel roots pin [`tls13-lean` at `025ec49`](https://github.com/pb64-lean/tls13-lean/commit/025ec49c68e3a6ef5f1745d3e3e52258b44a54c7)
 and [`http-lean` at `e3e5da9`](https://github.com/pb64-lean/http-lean/commit/e3e5da90a74cfe741142a93526646bbeaf4916d1).
-Lake supports the standalone pure parser without external dependencies.
+Lake builds the standalone pure parser. Both Bazel roots and Lake pin
+[`lean-common-utils` at `1127e34`](https://github.com/pb64-lean/lean-common-utils/commit/1127e3438dcabe2920224714008a75466d5ea123).
 Tests cover actual RSA/OpenSSL, HACL* ES256/Ed25519, adversarial parsing/claims,
 concurrent refresh, rotation, backoff and deterministic clocks.
 

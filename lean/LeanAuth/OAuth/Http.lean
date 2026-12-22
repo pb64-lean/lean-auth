@@ -1,5 +1,6 @@
 import LeanAuth.OAuth
 import LeanAuth.WebAuth
+import CommonUtils.Http.BasicAuth
 import HttpLean.Transport
 
 namespace LeanAuth.OAuth.Http
@@ -30,7 +31,7 @@ def jwksFetcher (http : HttpLean.Client) (url : String) : Except Error FetchJwks
 
 -- RFC 6749 §2.3.1 encodes the two credentials separately before Basic encoding.
 private def basicAuthorization (clientId secret : String) : String :=
-  "Basic " ++ Base64.encode (encodeFormComponent clientId ++ ":" ++ encodeFormComponent secret).toUTF8
+  CommonUtils.Http.BasicAuth.format (encodeFormComponent clientId) (encodeFormComponent secret)
 
 /-- Bounded HTTPS form-POST transport for OAuth 2.0 token and revocation endpoints.
 An undecodable 200 body is returned as empty. Revocation uses only the status

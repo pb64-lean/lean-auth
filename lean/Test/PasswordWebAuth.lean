@@ -77,8 +77,11 @@ def main : IO Unit := do
   ensure (isOkEq (Base64.decode "Zm9vYmFy") "foobar".toUTF8) "base64 decode foobar"
   ensure (isOkEq (Base64.decode "Zg==") "f".toUTF8) "base64 decode padded 2"
   ensure (isOkEq (Base64.decode "Zm8=") "fo".toUTF8) "base64 decode padded 1"
-  ensure ((Base64.decode "Zh==").isOk == false) "base64 rejects non-zero trailing bits"
-  ensure ((Base64.decode "abc").isOk == false) "base64 rejects unpadded length"
+  ensure (isErrEq (Base64.decode "Zh==") .malformedToken) "base64 rejects non-zero trailing bits"
+  ensure (isErrEq (Base64.decode "abc" 0) .malformedToken) "base64 checks length before size"
+  ensure (isErrEq (Base64.decode "Zm8=" 1) .tooLarge) "base64 enforces decoded limit"
+  ensure (isErrEq (Base64.decode "Zm9vYmFy" 3) .tooLarge) "base64 enforces encoded limit"
+  ensure (isErrEq (Base64.decode "-_8=") .malformedToken) "base64 rejects URL alphabet"
 
   -- 3. HTTP Basic Auth (including passwords containing colons)
   let basicHdr := "Basic " ++ Base64.encode "alice@example.test:sec:ret:key".toUTF8
@@ -86,14 +89,18 @@ def main : IO Unit := do
   ensure (BasicAuth.parse ("basic " ++ Base64.encode "u:p".toUTF8) == some ("u", "p")) "BasicAuth case-insensitive scheme"
   ensure (BasicAuth.parse "Bearer abc" == none) "BasicAuth rejects Bearer"
   ensure (BasicAuth.parse ("Basic " ++ Base64.encode "nocolon".toUTF8) == none) "BasicAuth rejects missing colon"
+  ensure (BasicAuth.parse "\tBasic dTpw  " 3 == some ("u", "p")) "BasicAuth trims outer whitespace"
+  ensure (BasicAuth.parse "Basic  dTpw" == none) "BasicAuth requires a single separator"
+  ensure (BasicAuth.parse "Basic dTpw" 2 == none) "BasicAuth byte limit includes the colon"
 
   -- 4. Cookie parsing & formatting
   let sc := Cookie.formatSetCookie "sessionid" "tok123" { maxAge := some 3600, httpOnly := true, secure := true }
-  ensure (sc == "sessionid=tok123; Path=/; Max-Age=3600; SameSite=Lax; HttpOnly; Secure") s!"Set-Cookie mismatch: {sc}"
+  ensure (sc == "sessionid=tok123; Path=/; Max-Age=3600; SameSite=Lax; HttpOnly; Secure") "Set-Cookie mismatch"
   let scLocal := Cookie.formatSetCookie "lip_oauth" "tx1" { path := "/auth/google", maxAge := some 600, secure := false }
-  ensure (scLocal == "lip_oauth=tx1; Path=/auth/google; Max-Age=600; SameSite=Lax; HttpOnly") s!"Set-Cookie local mismatch: {scLocal}"
+  ensure (scLocal == "lip_oauth=tx1; Path=/auth/google; Max-Age=600; SameSite=Lax; HttpOnly") "Set-Cookie local mismatch"
   ensure (Cookie.parseHeader "a=1; sessionid=abc=def; b=2" "sessionid" == some "abc=def") "Cookie.parseHeader preserves '=' in value"
   ensure (Cookie.parseHeader "a=1; b=2" "sessionid" == none) "Cookie.parseHeader missing"
+  ensure (Cookie.parseHeader "a =1; a=\"2\"; a=3" "a" == some "\"2\"") "Cookie.parseHeader first literal match"
 
   -- 5. CSRF token validation
   ensure (Csrf.validateToken "tok" (some "tok")) "Csrf.validateToken accepts exact match"
@@ -102,6 +109,8 @@ def main : IO Unit := do
   ensure (!Csrf.validateToken "tok" none) "Csrf.validateToken rejects none"
   let hex32 := "0123456789abcdef0123456789abcdef"
   ensure (Csrf.validateHexToken hex32 hex32 32) "Csrf.validateHexToken valid"
+  ensure (Csrf.validateHexToken "aB3" "aB3" 3) "CSRF width counts hex digits"
+  ensure (!Csrf.validateHexToken "ab" "AB" 2) "CSRF compares exact hex text"
   ensure (!Csrf.validateHexToken "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" 32)
     "Csrf.validateHexToken rejects non-hex"
 

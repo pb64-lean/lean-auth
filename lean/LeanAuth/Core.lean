@@ -1,4 +1,5 @@
-import Lean.Data.Json.Parser
+import CommonUtils.Codecs.Base64
+import CommonUtils.Codecs.Json.Strict
 import Std.Data.HashSet
 
 namespace LeanAuth
@@ -26,143 +27,51 @@ def Algorithm.parse : String → Except Error Algorithm
 
 namespace Base64Url
 
-private def alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toList.toArray
+def encode (bytes : ByteArray) : String :=
+  CommonUtils.Codecs.Base64.encodeUrlUnpadded bytes
 
-def encode (bytes : ByteArray) : String := Id.run do
-  let mut output : Array Char := #[]
-  let mut acc := 0
-  let mut bits := 0
-  for byte in bytes.data do
-    acc := acc * 256 + byte.toNat
-    bits := bits + 8
-    while bits ≥ 6 do
-      bits := bits - 6
-      output := output.push alphabet[(acc / 2^bits) % 64]!
-      acc := acc % 2^bits
-  if bits > 0 then output := output.push alphabet[(acc * 2^(6-bits)) % 64]!
-  return String.ofList output.toList
-
-/-- Unpadded canonical base64url only; reject alternate encodings of trailing bits. -/
+/-- Decode canonical unpadded base64url up to `maximumBytes`. -/
 def decode (text : String) (maximumBytes : Nat := 65536) : Except Error ByteArray := do
   if text.utf8ByteSize > (maximumBytes * 4 + 2) / 3 then throw .tooLarge
-  if text.length % 4 == 1 then throw .malformedToken
-  let mut bytes := ByteArray.empty
-  let mut acc := 0
-  let mut bits := 0
-  for char in text.toList do
-    let some digit := alphabet.findIdx? (· == char) | throw .malformedToken
-    acc := acc * 64 + digit
-    bits := bits + 6
-    if bits ≥ 8 then
-      bits := bits - 8
-      bytes := bytes.push (acc / 2^bits).toUInt8
-      acc := acc % 2^bits
-  if acc != 0 || bytes.size > maximumBytes then throw .malformedToken
-  return bytes
+  CommonUtils.Codecs.Base64.decodeBounded .urlUnpadded maximumBytes text
+    |>.mapError (fun _ => Error.malformedToken)
 
 end Base64Url
 
 namespace StrictJson
 
-private abbrev Parser := StateT Nat (Except Error)
+open CommonUtils.Codecs.Json
 
-private def whitespace (chars : Array Char) : Parser Unit := do
-  let mut index ← get
-  while index < chars.size && (chars[index]! == ' ' || chars[index]! == '\t' ||
-      chars[index]! == '\n' || chars[index]! == '\r') do
-    index := index + 1
-  set index
+private def checkShape : Nat → Strict.Value → Except Error Unit
+  | 0, _ => .error .tooLarge
+  | n + 1, .array items => do
+    if items.size > 1024 then throw .tooLarge
+    items.forM (checkShape n)
+  | n + 1, .object fields => do
+    if fields.size > 128 then throw .tooLarge
+    fields.forM fun (_, value) => checkShape n value
+  | _, _ => .ok ()
 
-private def peek (chars : Array Char) : Parser (Option Char) := do
-  whitespace chars
-  return chars[← get]?
-
-private def consume (chars : Array Char) (expected : Char) : Parser Unit := do
-  if (← peek chars) != some expected then throw .malformedToken
-  modify (· + 1)
-
-private def string (chars : Array Char) : Parser String := do
-  whitespace chars
-  let start ← get
-  consume chars '"'
-  let mut index ← get
-  let mut escaped := false
-  let mut finished := false
-  while index < chars.size && !finished do
-    let char := chars[index]!
-    index := index + 1
-    if escaped then escaped := false
-    else if char == '\\' then escaped := true
-    else if char == '"' then finished := true
-  unless finished do throw .malformedToken
-  set index
-  let raw := String.ofList (chars.extract start index).toList
-  let parsed ← Lean.Json.parse raw |>.mapError (fun _ => Error.malformedToken)
-  parsed.getStr? |>.mapError (fun _ => Error.malformedToken)
-
-private partial def value (chars : Array Char) (depth : Nat) : Parser Unit := do
-  if depth > 16 then throw .tooLarge
-  match ← peek chars with
-  | some '{' =>
-      consume chars '{'
-      let mut seen : Std.HashSet String := {}
-      if (← peek chars) == some '}' then
-        consume chars '}'
-        return
-      let mut finished := false
-      while !finished do
-        let key ← string chars
-        if seen.contains key then throw .malformedToken
-        if seen.size ≥ 128 then throw .tooLarge
-        seen := seen.insert key
-        consume chars ':'
-        value chars (depth + 1)
-        match ← peek chars with
-        | some ',' => consume chars ','
-        | some '}' => consume chars '}'; finished := true
-        | _ => throw .malformedToken
-  | some '[' =>
-      consume chars '['
-      if (← peek chars) == some ']' then
-        consume chars ']'
-        return
-      let mut count := 0
-      let mut finished := false
-      while !finished do
-        if count ≥ 1024 then throw .tooLarge
-        count := count + 1
-        value chars (depth + 1)
-        match ← peek chars with
-        | some ',' => consume chars ','
-        | some ']' => consume chars ']'; finished := true
-        | _ => throw .malformedToken
-  | some '"' => let _ ← string chars; pure ()
-  | some _ =>
-      let start ← get
-      let mut index := start
-      while index < chars.size && !(#[',', '}', ']', ' ', '\t', '\r', '\n'].contains chars[index]!) do
-        index := index + 1
-      if index == start || index - start > 64 then throw .malformedToken
-      let raw := String.ofList (chars.extract start index).toList
-      if raw.startsWith "-" || (raw.toList.headD ' ').isDigit then
-        let exponents := (raw.toLower.splitOn "e").drop 1
-        for exponent in exponents do
-          let digits := exponent.dropPrefix (fun c : Char => c == '+' || c == '-')
-          -- Lean's toNat? also permits underscores, which JSON forbids.
-          unless digits.all Char.isDigit do throw .malformedToken
-          let some magnitude := digits.toNat? | throw .malformedToken
-          if magnitude > 1000 then throw .tooLarge
-      set index
-  | none => throw .malformedToken
-
-/-- Audit duplicates (including escaped-name aliases), depth and numeric bounds
-before the general JSON decoder can collapse keys or allocate huge exponents. -/
+/-- Reject duplicate decoded keys and enforce the authentication profile's bounds. -/
 def parse (text : String) (maximumBytes : Nat := 65536) : Except Error Lean.Json := do
-  if text.utf8ByteSize > maximumBytes then throw .tooLarge
-  let chars := text.toList.toArray
-  let (_, position) ← (do value chars 0; whitespace chars; get).run 0
-  if position != chars.size then throw .malformedToken
-  Lean.Json.parse text |>.mapError (fun _ => Error.malformedToken)
+  let limits : Strict.Limits := {
+    maxBytes := maximumBytes, maxDepth := 16, maxNumberLength := 64, maxExponent := 1000
+  }
+  let levels := limits.maxDepth + 1
+  let value ← match Strict.parse .reject limits text with
+    | .ok value => pure value
+    | .error "maximum depth exceeded" =>
+      -- The root is at depth zero. Only an empty container may open at depth 16.
+      Strict.parse .reject { limits with maxDepth := levels } text |>.mapError (fun _ => Error.tooLarge)
+    | .error "document too large" => throw .tooLarge
+    | .error "exponent too large" =>
+      -- Check syntax and length before reporting overflow. Never convert this number.
+      let syntaxOnly := { limits with maxExponent := 10 ^ limits.maxNumberLength }
+      if (Strict.parse .reject syntaxOnly text).isOk then throw .tooLarge
+      else throw .malformedToken
+    | .error _ => throw .malformedToken
+  checkShape levels value
+  value.toLeanJson? |>.mapError (fun _ => Error.malformedToken)
 
 end StrictJson
 

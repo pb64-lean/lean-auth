@@ -10,9 +10,24 @@ lean_library(
     name = "web_auth",
     srcs = ["WebAuth.lean"],
     strip_module_prefix = "lean",
-    deps = [":core", "@tls13_lean//HaclStar:haclstar"],
+    deps = [
+        ":core",
+        "@lean_common_utils//lean/CommonUtils/Codecs:base64",
+        "@lean_common_utils//lean/CommonUtils/Codecs:hex",
+        "@lean_common_utils//lean/CommonUtils/Http:basic_auth",
+        "@lean_common_utils//lean/CommonUtils/Http:cookie",
+        "@tls13_lean//HaclStar:haclstar",
+    ],
 )
-lean_library(name = "core", srcs = ["Core.lean"], strip_module_prefix = "lean")
+lean_library(
+    name = "core",
+    srcs = ["Core.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        "@lean_common_utils//lean/CommonUtils/Codecs:base64",
+        "@lean_common_utils//lean/CommonUtils/Codecs/Json:strict",
+    ],
+)
 lean_library(
     name = "provider",
     srcs = ["Provider.lean"],
@@ -29,11 +44,21 @@ lean_library(
     name = "oauth",
     srcs = ["OAuth.lean"],
     strip_module_prefix = "lean",
-    deps = [":provider", "@tls13_lean//HaclStar:haclstar"],
+    deps = [
+        ":provider",
+        "@lean_common_utils//lean/CommonUtils/Codecs:hex",
+        "@lean_common_utils//lean/CommonUtils/Codecs:percent",
+        "@tls13_lean//HaclStar:haclstar",
+    ],
 )
 lean_library(
     name = "oauth_http",
     srcs = ["OAuth/Http.lean"],
     strip_module_prefix = "lean",
-    deps = [":oauth", ":web_auth", "@http_lean//:transport"],
+    deps = [
+        ":oauth",
+        ":web_auth",
+        "@http_lean//:transport",
+        "@lean_common_utils//lean/CommonUtils/Http:basic_auth",
+    ],
 )

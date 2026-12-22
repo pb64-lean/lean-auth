@@ -31,6 +31,9 @@ def main : IO Unit := do
   check (!constantTimeEqual "abc" "ab") "constant-time length mismatch"
   check (percentEncode "https://lean.softshell.ai/auth/google/callback?a=1 b" ==
     "https%3A%2F%2Flean.softshell.ai%2Fauth%2Fgoogle%2Fcallback%3Fa%3D1%20b") "RFC 3986 percent-encoding"
+  check (percentEncode "é +~*%" == "%C3%A9%20%2B~%2A%25") "URI component escaping"
+  check (encodeForm #[("a&b", "é +~*%"), ("a&b", "")] == "a%26b=%C3%A9+%2B%7E*%25&a%26b=")
+    "form escaping preserves repeated fields and empty values"
   check (sanitizeReturnTo (some "/#narrow/channel/general") == "/#narrow/channel/general") "safe relative returnTo"
   check (sanitizeReturnTo (some "//evil.example") == "/") "protocol-relative open redirect blocked"
   check (sanitizeReturnTo (some "https://evil.example") == "/") "absolute open redirect blocked"
@@ -170,6 +173,10 @@ def main : IO Unit := do
   let .ok keyBytes := TokenCipher.parseKey hexKey | throw (IO.userError "hex key parsed")
   let .ok keyBytesB64 := TokenCipher.parseKey (Base64Url.encode keyBytes) | throw (IO.userError "b64url key parsed")
   check (keyBytes == keyBytesB64) "hex and base64url key equivalence"
+  check ((TokenCipher.parseKey (" " ++ hexKey.toUpper ++ "\n")).toOption == some keyBytes)
+    "uppercase hex with surrounding whitespace"
+  for invalid in [hexKey ++ "00", (hexKey.dropEnd 2).toString, hexKey.replace "1f" "1g"] do
+    check (rejected (TokenCipher.parseKey invalid) .cipherError) "invalid hex key rejected"
   let aad := "https://accounts.google.com|sub-42|user-1".toUTF8
   let plaintext := "refresh-token-secret-value"
   -- Independent Node.js crypto vectors (createHmac and createCipheriv).

@@ -28,7 +28,7 @@ lean_assurance_test(
     name = "verification_assurance",
     policy_mode = "exact",
     module_prefixes = ["LeanAuth"],
-    unaudited_module_prefixes = ["TLS13", "HaclStar"],
+    unaudited_module_prefixes = ["TLS13", "HaclStar", "CommonUtils"],
     principal_theorems = [
         "LeanAuth.parseToken_signingInput",
         "LeanAuth.VerificationKey.acceptsSignature_algorithm",
@@ -53,7 +53,7 @@ lean_assurance_test(
     },
     allowed_axioms = ["propext", "Classical.choice", "Quot.sound"],
     expected_unsafe_constants = [],
-    expected_partial_definitions = ["LeanAuth.Core.LeanAuth.StrictJson.value"],
+    expected_partial_definitions = [],
     expected_opaque_constants = [],
     expected_implemented_by = {},
     expected_extern_declarations = {},
