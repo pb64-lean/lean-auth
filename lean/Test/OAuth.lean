@@ -29,8 +29,8 @@ def main : IO Unit := do
   check (constantTimeEqual "abc" "abc") "constant-time equal"
   check (!constantTimeEqual "abc" "abd") "constant-time unequal"
   check (!constantTimeEqual "abc" "ab") "constant-time length mismatch"
-  check (percentEncode "https://lean.softshell.ai/auth/google/callback?a=1 b" ==
-    "https%3A%2F%2Flean.softshell.ai%2Fauth%2Fgoogle%2Fcallback%3Fa%3D1%20b") "RFC 3986 percent-encoding"
+  check (percentEncode "https://app.example.test/auth/google/callback?a=1 b" ==
+    "https%3A%2F%2Fapp.example.test%2Fauth%2Fgoogle%2Fcallback%3Fa%3D1%20b") "RFC 3986 percent-encoding"
   check (percentEncode "é +~*%" == "%C3%A9%20%2B~%2A%25") "URI component escaping"
   check (encodeForm #[("a&b", "é +~*%"), ("a&b", "")] == "a%26b=%C3%A9+%2B%7E*%25&a%26b=")
     "form escaping preserves repeated fields and empty values"
@@ -41,7 +41,7 @@ def main : IO Unit := do
 
   -- 3. ProviderConfig validation & GCP client JSON parsing
   let googleCfg := ProviderConfig.google "client-123" "secret-456"
-    "https://lean.softshell.ai/auth/google/callback"
+    "https://app.example.test/auth/google/callback"
     (accessType? := some "offline") (prompt? := some "select_account") (includeGrantedScopes := true)
   check googleCfg.validate.isOk "Google preset validates"
   check (rejected { googleCfg with trustedAudiences := [""] }.validate .invalidConfig)
@@ -56,9 +56,9 @@ def main : IO Unit := do
   let sampleGcpJson := json [("web", json [
     ("client_id", .str "819594.apps.googleusercontent.com"),
     ("client_secret", .str "test-secret"),
-    ("redirect_uris", .arr #[.str "https://lean.softshell.ai/auth/google/callback", .str "http://localhost:8080/auth/google/callback"])
+    ("redirect_uris", .arr #[.str "https://app.example.test/auth/google/callback", .str "http://localhost:8080/auth/google/callback"])
   ])] |>.compress
-  let .ok parsedCfg := ProviderConfig.parseGoogleClientJson sampleGcpJson "https://lean.softshell.ai/auth/google/callback"
+  let .ok parsedCfg := ProviderConfig.parseGoogleClientJson sampleGcpJson "https://app.example.test/auth/google/callback"
     | throw (IO.userError "valid GCP JSON parsed")
   check (parsedCfg.clientId == "819594.apps.googleusercontent.com") "GCP client_id extracted"
   check (rejected (ProviderConfig.parseGoogleClientJson sampleGcpJson "https://other.example/cb") .invalidConfig)
@@ -71,9 +71,9 @@ def main : IO Unit := do
     tokenEndpoint := "https://issuer.example/token"
     jwksEndpoint := "https://issuer.example/jwks"
     revocationEndpoint? := some "https://issuer.example/revoke"
-    clientId := "lip-client"
-    clientSecret := "lip-secret"
-    redirectUri := "https://lean.softshell.ai/auth/google/callback"
+    clientId := "app-client"
+    clientSecret := "app-secret"
+    redirectUri := "https://app.example.test/auth/google/callback"
     algorithms := #[.ed25519]
     hostedDomain? := none
     accessType? := some "offline"
@@ -81,7 +81,7 @@ def main : IO Unit := do
     clockSkewSeconds := 0
   }
   let .ok (tx, authUrl) ← startAuthorization testCfg 600 #["https://www.googleapis.com/auth/calendar.readonly"]
-    (returnTo? := some "/chat") (loginHint? := some "alice@softshell.ai") (nowSeconds := pure 1000)
+    (returnTo? := some "/chat") (loginHint? := some "alice@example.test") (nowSeconds := pure 1000)
     | throw (IO.userError "startAuthorization succeeded")
   check (authUrl.startsWith "https://issuer.example/authorize?") "authorize URL prefix"
   check (authUrl.contains "scope=openid%20email%20profile%20") "authorization URI retains RFC 3986 spaces"
@@ -129,13 +129,13 @@ def main : IO Unit := do
   let idClaims := json [
     ("iss", .str testCfg.issuer), ("sub", .str "google-sub-42"), ("aud", .str testCfg.clientId),
     ("iat", toJson (1000 : Nat)), ("exp", toJson (2000 : Nat)), ("nonce", .str tx.nonce),
-    ("email", .str "alice@softshell.ai"), ("email_verified", .bool true),
-    ("name", .str "Alice"), ("hd", .str "softshell.ai")
+    ("email", .str "alice@example.test"), ("email_verified", .bool true),
+    ("name", .str "Alice"), ("hd", .str "example.test")
   ]
   let .ok verified := verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken idClaims "key" (some "JWT"))
     | throw (IO.userError "valid JWT-typed ID token")
-  check (verified.subject == "google-sub-42" && verified.email? == some "alice@softshell.ai" &&
-    verified.emailVerified && verified.name? == some "Alice" && verified.hostedDomain? == some "softshell.ai")
+  check (verified.subject == "google-sub-42" && verified.email? == some "alice@example.test" &&
+    verified.emailVerified && verified.name? == some "Alice" && verified.hostedDomain? == some "example.test")
     "OIDC claims extracted"
   check ((verifyIdToken testCfg filteredKeys 1100 tx.nonce (signIdToken idClaims "key" none)).isOk)
     "OIDC ID token without typ header accepted"
@@ -163,7 +163,7 @@ def main : IO Unit := do
       replace idClaims "azp" (.str "peer")] do
     check (rejected (verifyIdToken trusted filteredKeys 1100 tx.nonce (signIdToken payload)) .azpMismatch)
       "additional trust does not relax azp checks"
-  let hdCfg := { testCfg with hostedDomain? := some "softshell.ai" }
+  let hdCfg := { testCfg with hostedDomain? := some "example.test" }
   check ((verifyIdToken hdCfg filteredKeys 1100 tx.nonce (signIdToken idClaims)).isOk) "matching hd accepted"
   check (rejected (verifyIdToken hdCfg filteredKeys 1100 tx.nonce (signIdToken (replace idClaims "hd" (.str "other.org")))) .hostedDomainMismatch)
     "wrong hd rejected"
@@ -216,7 +216,7 @@ def main : IO Unit := do
   let revoked ← Std.Mutex.new false
   let mockTransport : OAuthTransport := {
     postForm := fun url body => do
-      check (body.contains "client_id=lip-client" && body.contains "client_secret=lip-secret")
+      check (body.contains "client_id=app-client" && body.contains "client_secret=app-secret")
         "client credentials sent on exchange, refresh and revocation"
       if url == testCfg.tokenEndpoint then
         clock.modify (· + 7) -- Simulate time spent waiting for each token response.
@@ -239,7 +239,7 @@ def main : IO Unit := do
         else
           return .ok (400, "{\"error\":\"unsupported_grant_type\"}")
       else if some url == testCfg.revocationEndpoint? then
-        check (body == "token=rt-1&token_type_hint=refresh_token&client_id=lip-client&client_secret=lip-secret")
+        check (body == "token=rt-1&token_type_hint=refresh_token&client_id=app-client&client_secret=app-secret")
           "revocation authenticates once and preserves token and hint"
         revoked.atomically (set true)
         return .ok (200, "")

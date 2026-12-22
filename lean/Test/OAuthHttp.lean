@@ -57,8 +57,8 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
   let revocations ← Std.Mutex.new (#[] : Array String)
   let now ← LeanAuth.unixSeconds
   -- Independent URLSearchParams and standard Base64 encoding of the test credentials.
-  let clientId := "lip:web+1"
-  let basic := "Basic bGlwJTNBd2ViJTJCMTpwJTNBYXMlMkJzKyUyNiUyNSUzRCU3RSo="
+  let clientId := "app:web+1"
+  let basic := "Basic YXBwJTNBd2ViJTJCMTpwJTNBYXMlMkJzKyUyNiUyNSUzRCU3RSo="
 
   let application : HttpLean.Server.Application := { handle := fun incoming => do
     let auth := (incoming.headers.filter (fun h => h.1.toLower == "authorization")).map Prod.snd
@@ -89,7 +89,7 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
         let payload := json [
           ("iss", .str issuer), ("sub", .str "oidc-user-99"), ("aud", .str clientId),
           ("iat", Lean.toJson now), ("exp", Lean.toJson (now + 600)), ("nonce", .str nonce),
-          ("email", .str "bob@softshell.ai"), ("email_verified", .bool true), ("name", .str "Bob")
+          ("email", .str "bob@example.test"), ("email_verified", .bool true), ("name", .str "Bob")
         ]
         let resp := json [
           ("access_token", .str "live-at-1"), ("token_type", .str "Bearer"),
@@ -116,7 +116,7 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
         check (auth == #[basic]) "confidential revocation requires exactly one Basic header"
         revocations.atomically (modify (·.push "basic"))
       else
-        check (auth.isEmpty && bytes == "token=live-at-2&client_id=lip%3Aweb%2B1".toUTF8)
+        check (auth.isEmpty && bytes == "token=live-at-2&client_id=app%3Aweb%2B1".toUTF8)
           "public revocation identifies the client without a secret or Authorization header"
         revocations.atomically (modify (·.push "public"))
       -- RFC 7009 §2.2 makes the success body irrelevant, even when it isn't UTF-8.
@@ -148,7 +148,7 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
 
   -- 2. Test full managed OAuth client over real TLS 1.3 (token exchange + JWKS + refresh + revoke)
   let .ok cfg := doc.toProviderConfig clientId "p:as+s &%=~*"
-      "https://lean.softshell.ai/auth/google/callback" (algorithms := #[.ed25519])
+      "https://app.example.test/auth/google/callback" (algorithms := #[.ed25519])
     | throw (IO.userError "ProviderConfig from discovery")
   let cfg := { cfg with clientAuthMethod := .clientSecretBasic }
   let managed ← LeanAuth.OAuth.Http.create cfg { trustAnchorsPEM := some root }
@@ -162,7 +162,7 @@ private def run (rootPath certPath keyPath : String) : IO Unit := do
     let .ok (tokens, claims) ← managed.client.completeAuthorization tx { code? := some "a b+~*", state? := some tx.state }
       | throw (IO.userError "HTTPS completeAuthorization failed")
     check (tokens.accessToken == "live-at-1" && claims.subject == "oidc-user-99" &&
-      claims.email? == some "bob@softshell.ai" && claims.emailVerified) "HTTPS OIDC login verified"
+      claims.email? == some "bob@example.test" && claims.emailVerified) "HTTPS OIDC login verified"
     let .ok refreshed ← managed.client.refreshToken "live-rt-1"
       | throw (IO.userError "HTTPS refreshToken failed")
     check (refreshed.accessToken == "live-at-2" && refreshed.refreshToken? == some "live-rt-1") "HTTPS refresh verified"

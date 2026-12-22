@@ -1,7 +1,8 @@
 # lean-auth
 
-Bounded JWT/JWS verification and service identity adapters for Lean. The policy,
-strict parser, signature verifier and coalesced JWKS cache are independent of
+Bounded JWT/JWS verification, OAuth 2.0/OIDC client flows, password hashing, web
+auth primitives and service identity adapters for Lean. The core policy, strict
+parser, signature verifier and coalesced JWKS cache are independent of
 HTTP/gRPC. Bazel uses immutable existing TLS13/HACL* and build-rule archives.
 
 ```lean
@@ -38,9 +39,9 @@ which can affect timing. Rehash them after successful authentication.
 Every policy fixes issuer, audience, algorithms and token purpose (`at+jwt` by
 default). `iss`, nonempty `sub`, `aud`, integral `iat` and `exp` are mandatory;
 `nbf` is enforced when present. Lifetime and clock skew are bounded. Applications
-map verified issuer+subject to their own principal explicitly. No `UInt64`
-coercion, session issuance, OAuth flow, JWE, HMAC, refresh token, introspection or
-authorization policy engine is implied.
+map verified issuer+subject to their own principal explicitly. JWT verification
+implies no `UInt64` coercion, session issuance, JWE, HMAC, token introspection or
+authorization policy engine.
 
 The strict profile rejects duplicate JSON keys (including escaped aliases),
 unpaired surrogate escapes and noncanonical base64url. It bounds JSON nesting
@@ -129,6 +130,17 @@ transport-independent OAuth 2.0 / OIDC client layer:
   including any trailing slash. A supplied `revocation_endpoint` must be an
   HTTPS URL string. Authorization endpoints may include a query but must
   omit fragments.
+
+## Password hashing and web auth primitives
+
+- **Password hashing (`//:password`, `LeanAuth.Password`)**: versioned
+  PBKDF2-HMAC-SHA256 (`pbkdf2-sha256-<iterations>$<salt>$<key>`) backed by
+  `HaclStar.Pbkdf2` and constant-time comparison. `Password.verify_eq_true`
+  proves that acceptance implies policy satisfaction, valid hash parsing and
+  matching derived digest.
+- **Web auth helpers (`//:web_auth`, `LeanAuth.WebAuth`)**: canonical padded
+  Base64, HTTP Basic Auth parsing, `Cookie` parsing and `Set-Cookie`
+  serialization, and constant-time CSRF validation (`Csrf.validateToken_eq_true`).
 
 ## Build and test
 

@@ -96,8 +96,8 @@ def main : IO Unit := do
   -- 4. Cookie parsing & formatting
   let sc := Cookie.formatSetCookie "sessionid" "tok123" { maxAge := some 3600, httpOnly := true, secure := true }
   ensure (sc == "sessionid=tok123; Path=/; Max-Age=3600; SameSite=Lax; HttpOnly; Secure") "Set-Cookie mismatch"
-  let scLocal := Cookie.formatSetCookie "lip_oauth" "tx1" { path := "/auth/google", maxAge := some 600, secure := false }
-  ensure (scLocal == "lip_oauth=tx1; Path=/auth/google; Max-Age=600; SameSite=Lax; HttpOnly") "Set-Cookie local mismatch"
+  let scLocal := Cookie.formatSetCookie "app_oauth" "tx1" { path := "/auth/google", maxAge := some 600, secure := false }
+  ensure (scLocal == "app_oauth=tx1; Path=/auth/google; Max-Age=600; SameSite=Lax; HttpOnly") "Set-Cookie local mismatch"
   ensure (Cookie.parseHeader "a=1; sessionid=abc=def; b=2" "sessionid" == some "abc=def") "Cookie.parseHeader preserves '=' in value"
   ensure (Cookie.parseHeader "a=1; b=2" "sessionid" == none) "Cookie.parseHeader missing"
   ensure (Cookie.parseHeader "a =1; a=\"2\"; a=3" "a" == some "\"2\"") "Cookie.parseHeader first literal match"
